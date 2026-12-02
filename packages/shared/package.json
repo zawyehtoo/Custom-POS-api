@@ -2,10 +2,16 @@
   "name": "@zawyehtoo/shared",
   "version": "0.1.0",
   "description": "Shared contracts for RetailPOS: Zod schemas, permissions, error codes",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zawyehtoo/Custom-POS-api.git",
+    "directory": "packages/shared"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "src/zawgyi/LICENSE-myanmar-tools.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json"
