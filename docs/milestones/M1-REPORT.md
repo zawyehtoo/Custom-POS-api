@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-02
 **Scope:** Technical Plan Part 2 §10, M1
-**Status:** Done locally, not committed or pushed. Web CI and the web Docker image wait on publishing `@zawyehtoo/shared` (see "Outstanding issues").
+**Status:** Done. Committed and pushed to `zawyehtoo/Custom-POS-api` and `zawyehtoo/Custom-POS`.
 
 ---
 
@@ -140,8 +140,7 @@ Implemented as specified in Technical Plan Part 2 §7. The one addition is `GET 
 
 | Issue | Impact | Next step |
 |---|---|---|
-| **Nothing is committed** in either repo | — | Commit when you're happy with the milestone |
-| `@zawyehtoo/shared` isn't published, so the web app links it from `../retailpos-api` | Web CI and the web Docker image can't install it yet | Repos live under the `zawyehtoo` account, so the package is `@zawyehtoo/shared` (renamed 2026-12-03 to match, as GitHub Packages requires). Next: push `Custom-POS-api`, tag `shared-v0.1.0`, give the `Custom-POS` repo read access to the package, then switch the web dependency to the published version |
+| ~~`@zawyehtoo/shared` not published~~ **Resolved 2026-12-03** | — | Published as 0.1.0 from tag `shared-v0.1.0`; the web app installs it from GitHub Packages |
 | API image is 663 MB | Slower deploys | Trim (e.g. remove the Prisma CLI from the runtime image by migrating in a separate step) when deploying in M7 |
 | Form pages load ~300 KB of JavaScript (Zod + Zawgyi model) | Fine for admin; the POS should stay leaner | Watch in M4. Lazy-load the Zawgyi model if needed |
 | Access cache is per process (30 s) | With several API instances, a role change takes up to 30 s to reach the others | Fine for the single pilot instance (T6). Marked with a `ponytail:` comment |
