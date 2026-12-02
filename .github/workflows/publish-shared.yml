@@ -1,0 +1,27 @@
+# Publishes @zawyehtoo/shared to GitHub Packages when a tag like shared-v0.2.0 is pushed.
+# Bump packages/shared/package.json "version" first. The npm scope must match the GitHub
+# owner (organization) name for GitHub Packages to accept it.
+name: Publish @zawyehtoo/shared
+
+on:
+  push:
+    tags: ["shared-v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@zawyehtoo"
+      - run: npm ci
+      - run: npm run build:shared
+      - run: npm publish -w @zawyehtoo/shared
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

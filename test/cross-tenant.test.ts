@@ -1,0 +1,104 @@
+import type { INestApplication } from '@nestjs/common';
+import { bearer, createUser, http, registerOrg, startApp, type Org } from './helpers';
+
+/**
+ * Cross-tenant suite (BR-020, Technical Plan Part 2 §11.2): organization B's Owner uses
+ * organization A's ids against every endpoint and must get 404, never data or 403.
+ * Add a row here for every new endpoint that takes an id; the coverage test fails otherwise.
+ */
+
+interface Resources {
+  storeId: string;
+  registerId: string;
+  userId: string;
+}
+
+type Call = { method: 'get' | 'post' | 'patch' | 'put'; path: string; body?: object };
+
+const CASES: Record<string, (r: Resources) => Call> = {
+  'GET /stores/:id': (r) => ({ method: 'get', path: `/stores/${r.storeId}` }),
+  'PATCH /stores/:id': (r) => ({ method: 'patch', path: `/stores/${r.storeId}`, body: { name: 'Hijack' } }),
+  'PATCH /registers/:id': (r) => ({ method: 'patch', path: `/registers/${r.registerId}`, body: { name: 'Hijack' } }),
+  'GET /users/:id': (r) => ({ method: 'get', path: `/users/${r.userId}` }),
+  'PATCH /users/:id': (r) => ({ method: 'patch', path: `/users/${r.userId}`, body: { name: 'Hijack' } }),
+  'PUT /users/:id/roles': (r) => ({ method: 'put', path: `/users/${r.userId}/roles`, body: { roles: [{ roleKey: 'ACCOUNTANT' }] } }),
+  'POST /users/:id/deactivate': (r) => ({ method: 'post', path: `/users/${r.userId}/deactivate` }),
+  'POST /users/:id/activate': (r) => ({ method: 'post', path: `/users/${r.userId}/activate` }),
+  'POST /users/:id/reset-password': (r) => ({ method: 'post', path: `/users/${r.userId}/reset-password`, body: { newPassword: 'hijacked1' } }),
+};
+
+/** Endpoints that take another organization's id in the body or query rather than the path. */
+const REFERENCE_CASES: Record<string, (r: Resources) => Call> = {
+  'GET /registers?storeId': (r) => ({ method: 'get', path: `/registers?storeId=${r.storeId}` }),
+  'POST /registers (storeId)': (r) => ({ method: 'post', path: '/registers', body: { storeId: r.storeId, name: 'Hijack' } }),
+  'POST /users (role storeId)': (r) => ({
+    method: 'post',
+    path: '/users',
+    body: { name: 'X', usernameSuffix: 'hijack', password: 'temporary1', roles: [{ roleKey: 'CASHIER', storeId: r.storeId }] },
+  }),
+};
+
+let app: INestApplication;
+let a: Org;
+let b: Org;
+let resources: Resources;
+
+beforeAll(async () => {
+  app = await startApp();
+  a = await registerOrg();
+  b = await registerOrg();
+  const register = await http().post('/api/v1/registers').set(bearer(a.token)).send({ storeId: a.storeId, name: 'Till' }).expect(201);
+  const user = await createUser(a.token, { roles: [{ roleKey: 'CASHIER', storeId: a.storeId }] });
+  resources = { storeId: a.storeId, registerId: register.body.id, userId: user.id };
+});
+afterAll(() => app.close());
+
+const send = ({ method, path, body }: Call, token: string) => {
+  const req = http()[method](`/api/v1${path}`).set(bearer(token));
+  return body ? req.send(body) : req;
+};
+
+describe.each(Object.entries({ ...CASES, ...REFERENCE_CASES }))('%s', (_name, build) => {
+  it('returns 404 for another organization', async () => {
+    const res = await send(build(resources), b.token);
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+  });
+});
+
+describe('lists never include another organization’s records', () => {
+  it.each([
+    ['/stores', () => resources.storeId],
+    ['/registers', () => resources.registerId],
+    ['/users', () => resources.userId],
+    [`/audit-logs`, () => resources.userId],
+  ])('%s', async (path, idOf) => {
+    const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);
+    expect(JSON.stringify(res.body)).not.toContain(idOf());
+  });
+});
+
+describe('organization A is untouched', () => {
+  it('still has its original names and active cashier', async () => {
+    const store = await http().get(`/api/v1/stores/${a.storeId}`).set(bearer(a.token)).expect(200);
+    expect(store.body.name).toBe('Main');
+    const user = await http().get(`/api/v1/users/${resources.userId}`).set(bearer(a.token)).expect(200);
+    expect(user.body).toMatchObject({ name: 'Staff', status: 'ACTIVE' });
+  });
+});
+
+describe('coverage', () => {
+  it('every route with an :id parameter has a cross-tenant case', () => {
+    const router = app.getHttpAdapter().getInstance().router as {
+      stack: { route?: { path: string; methods: Record<string, boolean> } }[];
+    };
+    const routes = router.stack
+      .flatMap((layer) => (layer.route ? Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route!.path}`) : []))
+      .filter((r) => r.includes(':'))
+      .map((r) => r.replace('/api/v1', ''));
+    expect(routes.length).toBeGreaterThan(0);
+    // Payment method settings are keyed by the caller's own organization, not by an id.
+    const exempt = ['PATCH /payment-methods/:method'];
+    expect(routes.filter((r) => !CASES[r] && !exempt.includes(r))).toEqual([]);
+  });
+});

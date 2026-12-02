@@ -1,0 +1,10 @@
+# One origin for web and API (Technical Plan §1.1). Caddy obtains the TLS certificate.
+{$DOMAIN} {
+	encode gzip
+	handle /api/* {
+		reverse_proxy api:4101
+	}
+	handle {
+		reverse_proxy web:4100
+	}
+}

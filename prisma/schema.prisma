@@ -1,0 +1,608 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum MemberStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum RecordStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum SessionStatus {
+  OPEN
+  CLOSED
+}
+
+enum CashMovementType {
+  PAID_IN
+  PAID_OUT
+}
+
+enum PaymentMethod {
+  CASH
+  KBZPAY
+  WAVEPAY
+  AYAPAY
+  MMQR
+  BANK_TRANSFER
+  MPU
+  CARD
+  OTHER
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum StockMovementType {
+  OPENING
+  RECEIVE
+  SALE
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+}
+
+enum AdjustmentReason {
+  DAMAGED
+  EXPIRED
+  LOST_THEFT
+  COUNT_CORRECTION
+  OTHER
+}
+
+// ─── Identity (global) ──────────────────────────────────
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  email              String?   @unique // stored lowercase
+  phone              String?   @unique // E.164, e.g. +959xxxxxxxxx
+  username           String?   @unique // staff: "{orgSlug}.{name}"
+  name               String
+  passwordHash       String
+  mustChangePassword Boolean   @default(false) // set when an admin sets the password (P9)
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime? @db.Timestamptz
+  createdAt          DateTime  @default(now()) @db.Timestamptz
+  updatedAt          DateTime  @updatedAt @db.Timestamptz
+
+  memberships         OrganizationMember[]
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  sessionsOpened      RegisterSession[]    @relation("SessionOpenedBy")
+  sessionsClosed      RegisterSession[]    @relation("SessionClosedBy")
+  cashMovements       CashMovement[]
+  stockMovements      StockMovement[]
+  receipts            InventoryReceipt[]
+  sales               Sale[]
+}
+
+model RefreshToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @db.Uuid
+  organizationId String    @db.Uuid
+  tokenHash      String    @unique
+  expiresAt      DateTime  @db.Timestamptz
+  revokedAt      DateTime? @db.Timestamptz
+  replacedById   String?   @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+// ─── Roles and permissions (global, seeded) [T4] ────────
+
+model Role {
+  id          String  @id @default(uuid()) @db.Uuid
+  key         String  @unique // OWNER, ADMIN, STORE_MANAGER, CASHIER, INVENTORY_STAFF, ACCOUNTANT
+  name        String
+  storeScoped Boolean // true = must be assigned per store
+
+  permissions RolePermission[]
+  userRoles   UserRole[]
+}
+
+model Permission {
+  key         String @id // e.g. "sale.create"
+  description String
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId        String @db.Uuid
+  permissionKey String
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionKey], references: [key])
+
+  @@id([roleId, permissionKey])
+}
+
+// ─── Organization ───────────────────────────────────────
+
+model Organization {
+  id                    String             @id @default(uuid()) @db.Uuid
+  name                  String
+  slug                  String             @unique
+  status                OrganizationStatus @default(ACTIVE)
+  currency              String             @default("MMK") @db.Char(3)
+  currencyPrecision     Int                @default(0)
+  cashRoundingIncrement Int                @default(0) // 0 = off, 50, 100
+  allowNegativeStock    Boolean            @default(false)
+  createdAt             DateTime           @default(now()) @db.Timestamptz
+  updatedAt             DateTime           @updatedAt @db.Timestamptz
+
+  members        OrganizationMember[]
+  paymentMethods PaymentMethodSetting[]
+  stores         Store[]
+  categories     Category[]
+  brands         Brand[]
+  products       Product[]
+  customers      Customer[]
+}
+
+model OrganizationMember {
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  status         MemberStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+  roles        UserRole[]
+
+  @@id([organizationId, userId])
+}
+
+model UserRole {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  userId         String   @db.Uuid
+  roleId         String   @db.Uuid
+  storeId        String?  @db.Uuid // null = all stores; composite FK in SQL (§3.3)
+  createdAt      DateTime @default(now()) @db.Timestamptz
+
+  member OrganizationMember @relation(fields: [organizationId, userId], references: [organizationId, userId])
+  role   Role               @relation(fields: [roleId], references: [id])
+  store  Store?             @relation(fields: [storeId], references: [id])
+  // uniqueness incl. null storeId enforced in SQL with NULLS NOT DISTINCT (§3.3)
+}
+
+model PaymentMethodSetting {
+  organizationId String        @db.Uuid
+  method         PaymentMethod
+  enabled        Boolean       @default(true)
+  label          String? // custom label, used for OTHER
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@id([organizationId, method])
+}
+
+// ─── Stores and registers ───────────────────────────────
+
+model Store {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  code           String // used in transaction numbers, e.g. "YGN01"
+  name           String
+  address        String?
+  phone          String?
+  timezone       String       @default("Asia/Yangon")
+  receiptHeader  String?
+  receiptFooter  String?
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  organization   Organization       @relation(fields: [organizationId], references: [id])
+  sequence       StoreSequence?
+  registers      Register[]
+  inventory      Inventory[]
+  stockMovements StockMovement[]
+  receipts       InventoryReceipt[]
+  userRoles      UserRole[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, code])
+}
+
+model StoreSequence {
+  storeId        String @id @db.Uuid
+  organizationId String @db.Uuid
+  nextSaleNo     Int    @default(1)
+
+  store Store @relation(fields: [storeId, organizationId], references: [id, organizationId])
+
+  @@unique([storeId, organizationId])
+}
+
+model Register {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  storeId        String       @db.Uuid
+  name           String
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  store    Store             @relation(fields: [storeId, organizationId], references: [id, organizationId])
+  sessions RegisterSession[]
+
+  @@unique([id, organizationId])
+  @@unique([id, storeId, organizationId])
+  @@unique([storeId, name])
+}
+
+model RegisterSession {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  storeId        String        @db.Uuid
+  registerId     String        @db.Uuid
+  status         SessionStatus @default(OPEN)
+  openedById     String        @db.Uuid
+  openedAt       DateTime      @default(now()) @db.Timestamptz
+  openingCash    Decimal       @db.Decimal(18, 2)
+  closedById     String?       @db.Uuid
+  closedAt       DateTime?     @db.Timestamptz
+  countedCash    Decimal?      @db.Decimal(18, 2)
+  expectedCash   Decimal?      @db.Decimal(18, 2)
+  difference     Decimal?      @db.Decimal(18, 2)
+  forceClosed    Boolean       @default(false)
+  closeNote      String?
+
+  register      Register       @relation(fields: [registerId, storeId, organizationId], references: [id, storeId, organizationId])
+  openedBy      User           @relation("SessionOpenedBy", fields: [openedById], references: [id])
+  closedBy      User?          @relation("SessionClosedBy", fields: [closedById], references: [id])
+  cashMovements CashMovement[]
+  sales         Sale[]
+
+  // one OPEN session per register and per user: partial unique indexes in SQL (§3.3)
+  @@unique([id, organizationId])
+  @@unique([id, storeId, organizationId])
+  @@index([organizationId, storeId, openedAt])
+}
+
+model CashMovement {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  sessionId      String           @db.Uuid
+  type           CashMovementType
+  amount         Decimal          @db.Decimal(18, 2)
+  reason         String
+  idempotencyKey String
+  createdById    String           @db.Uuid
+  createdAt      DateTime         @default(now()) @db.Timestamptz
+
+  session   RegisterSession @relation(fields: [sessionId, organizationId], references: [id, organizationId])
+  createdBy User            @relation(fields: [createdById], references: [id])
+
+  @@unique([organizationId, idempotencyKey])
+}
+
+// ─── Catalog ────────────────────────────────────────────
+
+model Category {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  products     Product[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, name])
+}
+
+model Brand {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  products     Product[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, name])
+}
+
+model Product {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  description    String?
+  categoryId     String?      @db.Uuid // composite FK in SQL
+  brandId        String?      @db.Uuid // composite FK in SQL
+  unit           String       @default("pcs")
+  imageKey       String? // S3 object key
+  trackInventory Boolean      @default(true)
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  organization Organization     @relation(fields: [organizationId], references: [id])
+  category     Category?        @relation(fields: [categoryId], references: [id])
+  brand        Brand?           @relation(fields: [brandId], references: [id])
+  variants     ProductVariant[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, categoryId])
+  // trigram index on name for search: SQL (§3.3)
+}
+
+model ProductVariant {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  productId      String       @db.Uuid
+  name           String? // null for a product's default variant
+  sku            String
+  price          Decimal      @db.Decimal(18, 2)
+  cost           Decimal      @default(0) @db.Decimal(18, 2)
+  isDefault      Boolean      @default(false)
+  status         RecordStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  product        Product                @relation(fields: [productId, organizationId], references: [id, organizationId])
+  barcodes       ProductBarcode[]
+  inventory      Inventory[]
+  stockMovements StockMovement[]
+  receiptItems   InventoryReceiptItem[]
+  saleItems      SaleItem[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, sku])
+  @@index([productId])
+}
+
+model ProductBarcode {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  variantId      String   @db.Uuid
+  code           String
+  isInternal     Boolean  @default(false) // generated by the system
+  createdAt      DateTime @default(now()) @db.Timestamptz
+
+  variant ProductVariant @relation(fields: [variantId, organizationId], references: [id, organizationId])
+
+  @@unique([organizationId, code])
+}
+
+// ─── Inventory ──────────────────────────────────────────
+
+model Inventory {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @db.Uuid
+  storeId           String   @db.Uuid
+  variantId         String   @db.Uuid
+  quantity          Decimal  @default(0) @db.Decimal(12, 3)
+  lowStockThreshold Decimal? @db.Decimal(12, 3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz
+
+  store   Store          @relation(fields: [storeId, organizationId], references: [id, organizationId])
+  variant ProductVariant @relation(fields: [variantId, organizationId], references: [id, organizationId])
+
+  @@unique([storeId, variantId])
+  @@index([organizationId, storeId])
+}
+
+model StockMovement {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  storeId        String            @db.Uuid
+  variantId      String            @db.Uuid
+  type           StockMovementType
+  quantity       Decimal           @db.Decimal(12, 3) // signed: + in, - out
+  balanceAfter   Decimal           @db.Decimal(12, 3)
+  unitCost       Decimal?          @db.Decimal(18, 2)
+  saleId         String?           @db.Uuid // composite FK in SQL
+  receiptId      String?           @db.Uuid // composite FK in SQL
+  reason         AdjustmentReason?
+  note           String?
+  actorId        String            @db.Uuid
+  createdAt      DateTime          @default(now()) @db.Timestamptz
+
+  store   Store             @relation(fields: [storeId, organizationId], references: [id, organizationId])
+  variant ProductVariant    @relation(fields: [variantId, organizationId], references: [id, organizationId])
+  sale    Sale?             @relation(fields: [saleId], references: [id])
+  receipt InventoryReceipt? @relation(fields: [receiptId], references: [id])
+  actor   User              @relation(fields: [actorId], references: [id])
+
+  @@index([organizationId, storeId, variantId, createdAt])
+}
+
+model InventoryReceipt {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  storeId        String   @db.Uuid
+  supplierName   String?
+  reference      String? // supplier invoice number
+  note           String?
+  receivedById   String   @db.Uuid
+  receivedAt     DateTime @default(now()) @db.Timestamptz
+
+  store          Store                  @relation(fields: [storeId, organizationId], references: [id, organizationId])
+  receivedBy     User                   @relation(fields: [receivedById], references: [id])
+  items          InventoryReceiptItem[]
+  stockMovements StockMovement[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, storeId, receivedAt])
+}
+
+model InventoryReceiptItem {
+  id             String  @id @default(uuid()) @db.Uuid
+  organizationId String  @db.Uuid
+  receiptId      String  @db.Uuid
+  variantId      String  @db.Uuid
+  quantity       Decimal @db.Decimal(12, 3)
+  unitCost       Decimal @db.Decimal(18, 2)
+
+  receipt InventoryReceipt @relation(fields: [receiptId, organizationId], references: [id, organizationId])
+  variant ProductVariant   @relation(fields: [variantId, organizationId], references: [id, organizationId])
+}
+
+// ─── Customers ──────────────────────────────────────────
+
+model Customer {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  name           String
+  phone          String? // E.164
+  email          String?
+  address        String?
+  note           String?
+  createdAt      DateTime @default(now()) @db.Timestamptz
+  updatedAt      DateTime @updatedAt @db.Timestamptz
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  sales        Sale[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, phone]) // multiple NULL phones allowed
+}
+
+// ─── Sales ──────────────────────────────────────────────
+
+model Sale {
+  id                 String        @id @default(uuid()) @db.Uuid
+  organizationId     String        @db.Uuid
+  storeId            String        @db.Uuid
+  sessionId          String        @db.Uuid
+  cashierId          String        @db.Uuid
+  customerId         String?       @db.Uuid // composite FK in SQL
+  seq                Int // per-store sequence
+  number             String // "{STORE_CODE}-{000001}"
+  subtotal           Decimal       @db.Decimal(18, 2)
+  cartDiscountType   DiscountType?
+  cartDiscountValue  Decimal?      @db.Decimal(18, 2)
+  discountTotal      Decimal       @db.Decimal(18, 2)
+  roundingAdjustment Decimal       @default(0) @db.Decimal(18, 2)
+  total              Decimal       @db.Decimal(18, 2)
+  currency           String        @db.Char(3)
+  // snapshots (PRD §9)
+  storeName          String
+  storeCode          String
+  registerName       String
+  cashierName        String
+  customerName       String?
+  customerPhone      String?
+  note               String?
+  idempotencyKey     String
+  requestHash        String
+  createdAt          DateTime      @default(now()) @db.Timestamptz
+
+  session        RegisterSession @relation(fields: [sessionId, storeId, organizationId], references: [id, storeId, organizationId])
+  cashier        User            @relation(fields: [cashierId], references: [id])
+  customer       Customer?       @relation(fields: [customerId], references: [id])
+  items          SaleItem[]
+  payments       Payment[]
+  stockMovements StockMovement[]
+
+  @@unique([id, organizationId])
+  @@unique([organizationId, idempotencyKey])
+  @@unique([storeId, seq])
+  @@index([organizationId, storeId, createdAt])
+  @@index([organizationId, number])
+  @@index([organizationId, customerId])
+}
+
+model SaleItem {
+  id                String        @id @default(uuid()) @db.Uuid
+  organizationId    String        @db.Uuid
+  saleId            String        @db.Uuid
+  variantId         String        @db.Uuid
+  // snapshots
+  productName       String
+  variantName       String?
+  sku               String
+  barcode           String?
+  categoryName      String?
+  unitPrice         Decimal       @db.Decimal(18, 2)
+  unitCost          Decimal       @db.Decimal(18, 2)
+  quantity          Decimal       @db.Decimal(12, 3)
+  lineDiscountType  DiscountType?
+  lineDiscountValue Decimal?      @db.Decimal(18, 2)
+  lineDiscount      Decimal       @default(0) @db.Decimal(18, 2)
+  cartDiscountAlloc Decimal       @default(0) @db.Decimal(18, 2)
+  lineTotal         Decimal       @db.Decimal(18, 2)
+
+  sale    Sale           @relation(fields: [saleId, organizationId], references: [id, organizationId])
+  variant ProductVariant @relation(fields: [variantId, organizationId], references: [id, organizationId])
+
+  @@index([saleId])
+  @@index([organizationId, variantId])
+}
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  saleId         String        @db.Uuid
+  method         PaymentMethod
+  amount         Decimal       @db.Decimal(18, 2) // applied to the sale
+  tendered       Decimal?      @db.Decimal(18, 2) // cash only
+  change         Decimal?      @db.Decimal(18, 2) // cash only
+  reference      String?
+  createdAt      DateTime      @default(now()) @db.Timestamptz
+
+  sale Sale @relation(fields: [saleId, organizationId], references: [id, organizationId])
+
+  @@index([saleId])
+  @@index([organizationId, reference])
+}
+
+// ─── Audit ──────────────────────────────────────────────
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid // null for e.g. failed login with unknown identifier
+  storeId        String?  @db.Uuid
+  actorId        String?  @db.Uuid
+  action         String // e.g. "product.price_changed"
+  resourceType   String
+  resourceId     String?
+  before         Json?
+  after          Json?
+  ipAddress      String?
+  createdAt      DateTime @default(now()) @db.Timestamptz
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, resourceType, resourceId])
+}
