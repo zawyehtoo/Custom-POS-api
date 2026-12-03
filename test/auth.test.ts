@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { MailerService } from '../src/modules/auth/mailer.service';
-import { bearer, createUser, http, login, loginStaff, PASSWORD, registerOrg, startApp, uniq } from './helpers';
+import { bearer, createUser, http, login, loginStaff, PASSWORD, registerOrg, startApp, uniq, R } from './helpers';
 
 let app: INestApplication;
 const prisma = new PrismaClient();
@@ -68,10 +68,10 @@ describe('login', () => {
   it('accepts email, username and phone', async () => {
     const org = await registerOrg();
     await login(org.email).expect(200);
-    const byUsername = await createUser(org.token, { roles: [{ roleKey: 'ACCOUNTANT' }] });
+    const byUsername = await createUser(org.token, { roles: [{ roleId: R.ACCOUNTANT }] });
     await login(byUsername.username!, 'temporary1').expect(200);
     const phone = `09${String(Date.now()).slice(-9)}`;
-    await createUser(org.token, { phone, roles: [{ roleKey: 'ACCOUNTANT' }] });
+    await createUser(org.token, { phone, roles: [{ roleId: R.ACCOUNTANT }] });
     await login(phone, 'temporary1').expect(200);
   });
 
@@ -94,7 +94,7 @@ describe('login', () => {
 describe('temporary passwords', () => {
   it('blocks everything except /me and change-password until changed', async () => {
     const org = await registerOrg();
-    const cashier = await createUser(org.token, { roles: [{ roleKey: 'CASHIER', storeId: org.storeId }] });
+    const cashier = await createUser(org.token, { roles: [{ roleId: R.CASHIER, storeId: org.storeId }] });
     const res = await login(cashier.loginId, 'temporary1').expect(200);
     const token = res.body.accessToken as string;
     expect(res.body.me.user.mustChangePassword).toBe(true);
@@ -143,7 +143,7 @@ describe('refresh tokens', () => {
 describe('deactivation (PRD §5.1)', () => {
   it('takes effect on the next request and blocks login and refresh', async () => {
     const org = await registerOrg();
-    const staff = await createUser(org.token, { roles: [{ roleKey: 'CASHIER', storeId: org.storeId }] });
+    const staff = await createUser(org.token, { roles: [{ roleId: R.CASHIER, storeId: org.storeId }] });
     const token = await loginStaff(staff.loginId);
     const cookie = cookieFrom(await login(staff.loginId).expect(200));
     await http().get('/api/v1/stores').set(bearer(token)).expect(200);

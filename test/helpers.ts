@@ -1,7 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import type { AuthResponse, CreateUserInput, UserDto } from '@zawyehtoo/shared';
+import type { AuthResponse, CreateUserInput, RoleKey, UserDto } from '@zawyehtoo/shared';
+import { PrismaService } from '../src/common/prisma';
 import { createApp } from '../src/app';
 
 let app: INestApplication<App>;
@@ -9,8 +10,13 @@ let app: INestApplication<App>;
 export async function startApp(): Promise<INestApplication<App>> {
   app = (await createApp()) as unknown as INestApplication<App>;
   await app.init();
+  const roles = await app.get(PrismaService).role.findMany({ where: { organizationId: null } });
+  for (const r of roles) R[r.key as RoleKey] = r.id;
   return app;
 }
+
+/** Default role ids by key, filled by startApp(). */
+export const R = {} as Record<RoleKey, string>;
 
 export const http = () => request(app.getHttpServer());
 

@@ -11,11 +11,11 @@ import {
   text,
   usernameSuffix,
 } from './common';
-import { ROLE_KEYS, type PermissionKey, type RoleKey } from '../permissions';
+import { PERMISSIONS, type PermissionKey, type RoleKey } from '../permissions';
 import { MEMBER_STATUSES, type MemberStatus } from '../enums';
 
 export const roleAssignmentSchema = z.object({
-  roleKey: z.enum(ROLE_KEYS),
+  roleId: id,
   storeId: id.nullable().optional(),
 });
 export type RoleAssignmentInput = z.input<typeof roleAssignmentSchema>;
@@ -63,16 +63,57 @@ export interface UserDto {
   username: string | null;
   status: MemberStatus;
   mustChangePassword: boolean;
-  roles: { roleKey: RoleKey; roleName: string; storeId: string | null; storeName: string | null }[];
+  roles: {
+    roleId: string;
+    /** Default roles only; null for custom roles. */
+    roleKey: RoleKey | null;
+    roleName: string;
+    storeId: string | null;
+    storeName: string | null;
+  }[];
   createdAt: string;
 }
 
 export interface RoleDto {
-  key: RoleKey;
+  id: string;
+  /** Default roles only; null for custom roles. */
+  key: RoleKey | null;
+  /** Custom roles only, e.g. "RID-0003". */
+  code: string | null;
   name: string;
+  description: string | null;
   storeScoped: boolean;
+  isActive: boolean;
+  /** true for the six read-only default roles. */
+  isDefault: boolean;
   permissions: PermissionKey[];
+  /** Active employees holding this role. */
+  activeUsers: number;
 }
+
+// ─── Custom roles (D16) ─────────────────────────────────
+
+const rolePermissions = z
+  .array(z.enum(PERMISSIONS))
+  .min(1, 'Choose at least one permission')
+  .transform((keys) => [...new Set(keys)]);
+
+export const createRoleSchema = z.object({
+  name: text(60),
+  description: optionalText(200),
+  storeScoped: z.boolean(),
+  permissions: rolePermissions,
+});
+export type CreateRoleInput = z.input<typeof createRoleSchema>;
+
+export const updateRoleSchema = z
+  .object({
+    name: text(60).optional(),
+    description: optionalText(200),
+    permissions: rolePermissions.optional(),
+  })
+  .strict();
+export type UpdateRoleInput = z.input<typeof updateRoleSchema>;
 
 // ─── Audit ──────────────────────────────────────────────
 

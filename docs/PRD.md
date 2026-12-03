@@ -32,6 +32,7 @@ This version applies decisions D1–D14 from `docs/PRD-REVIEW.md`, approved 2026
 | D13 | Credit sales out of MVP | 14 |
 | D14 | Cart persistence + idempotent retry + paper fallback. No backdated entry | 11.1 |
 | D15 | **Tax, sale voids and refunds moved to a future release** (owner decision, 2026-12-02) | 3, 4, 5.x, 6, 7, 8, 9, 10, 12, 13, 14, 15 |
+| D16 | **Custom roles added to the MVP** (owner decision, 2026-12-03, after sign-off): businesses create their own roles from a permission grid; the six defaults stay read-only | 4, 10, 12, 13, 14 |
 | T8 | Session open/close are idempotent without a stored key (Technical Plan T8, approved 2026-12-02, after sign-off) | 10 |
 | P1–P14 | Technical Plan Part 2 decisions (approved 2026-12-02): final endpoint list and conventions, generated SKUs, EAN-13 internal barcodes, one-variant-per-line and one-cash-payment rules, opening stock once, immutable store code, forced change of temporary passwords, server-dated receipts, reference warning before completion | 5.1, 5.3, 5.4, 5.6, 5.9, 5.12, 10 |
 
@@ -148,7 +149,16 @@ Every tenant-owned record must be scoped to the correct organization.
 
 ### 4.1 Roles
 
-The MVP ships six **fixed default roles**, stored as data (Role, Permission, RolePermission). A custom role editor is a future feature.
+The MVP ships six **default roles**, stored as data (Role, Permission, RolePermission). They are the same for every business and **read-only**.
+
+**Custom roles (D16).** A user with `role.manage` can create roles for their own business:
+- name (unique in the business), optional description, scope (organization-wide or per store, fixed after creation) and any set of permissions from §4.2;
+- a per-business code shown as `RID-0001`, `RID-0002`…;
+- edit name, description and permissions at any time. Changes apply to everyone holding the role on their next request;
+- activate/deactivate. A role can't be deactivated while active employees hold it. Inactive roles can't be assigned and grant nothing;
+- **Duplicate** any role (including a default) to start from its permissions.
+
+Custom roles are never deleted (they are referenced by audit history).
 
 | Role | Scope |
 |---|---|
@@ -221,6 +231,9 @@ O = Owner · A = Org Admin · M = Store Manager · C = Cashier · I = Inventory 
 - All authorization must be enforced by the backend.
 - Permissions are loaded per request (briefly cached), not embedded in the JWT, so changes and deactivations take effect immediately.
 - A user can't grant a role that contains permissions they don't hold.
+- A user can't create or edit a custom role so it contains a permission they don't hold organization-wide.
+- Only default Owner role holders are Owners. A custom role can never make someone an Owner.
+- Users without `user.assign_role` (e.g. Store Managers) can still only grant Cashier and Inventory Staff.
 - An organization must always have at least one active Owner. Owners can't be deactivated or demoted by Admins.
 - Cost price and margin data are returned only to users with `product.view_cost`.
 
@@ -713,8 +726,9 @@ Users and roles:
 - GET /users, POST /users, GET /users/:id, PATCH /users/:id
 - POST /users/:id/deactivate, POST /users/:id/activate
 - POST /users/:id/reset-password
-- PUT /users/:id/roles
-- GET /roles
+- PUT /users/:id/roles (assignments by role id)
+- GET /roles, POST /roles, GET /roles/:id, PATCH /roles/:id
+- POST /roles/:id/deactivate, POST /roles/:id/activate
 
 Catalog:
 - GET /products, POST /products, GET /products/:id, PATCH /products/:id
@@ -838,7 +852,7 @@ Design principles:
 
 | Weeks | Milestone |
 |---|---|
-| 1–2 | **M1 Foundation:** project setup, authentication, tenant context and Prisma scoping extension, cross-tenant test harness, organizations, stores, users, roles |
+| 1–2 | **M1 Foundation:** project setup, authentication, tenant context and Prisma scoping extension, cross-tenant test harness, organizations, stores, users, roles. Then custom roles (D16), before M2 |
 | 3 | **M2 Catalog:** products, variants, barcodes and labels, categories, brands, CSV import |
 | 4 | **M3 Inventory:** stock ledger, opening stock, receiving, adjustments, low-stock thresholds |
 | 5–6 | **M4 Registers and POS checkout:** registers, sessions, cash movements, pricing module, idempotency, concurrency tests, receipts |
@@ -872,7 +886,6 @@ Do not include these in the initial MVP:
 - Per-store pricing.
 - Tax configuration and calculation (rates, inclusive/exclusive pricing, effective dates, exemptions, tax on receipts and reports).
 - Sale voids and refunds (full and partial), including restocking and cash payout rules.
-- Custom role editor.
 - Email invitations for employees.
 - Multiple organizations per user (UI).
 - Platform admin UI.

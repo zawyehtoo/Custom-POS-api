@@ -121,14 +121,26 @@ model PasswordResetToken {
 
 // ─── Roles and permissions (global, seeded) [T4] ────────
 
+// Default roles: organizationId null, key set, read-only. Custom roles (D16): organizationId and code set.
+// Role is NOT queried through TenantPrisma (that would hide default roles); RolesService filters explicitly.
+// Name uniqueness per organization (case-insensitive) and the UserRole tenant check are in SQL.
 model Role {
-  id          String  @id @default(uuid()) @db.Uuid
-  key         String  @unique // OWNER, ADMIN, STORE_MANAGER, CASHIER, INVENTORY_STAFF, ACCOUNTANT
-  name        String
-  storeScoped Boolean // true = must be assigned per store
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid
+  key            String?  @unique // OWNER, ADMIN, STORE_MANAGER, CASHIER, INVENTORY_STAFF, ACCOUNTANT
+  code           String? // RID-0001, per organization
+  name           String
+  description    String?
+  storeScoped    Boolean // true = must be assigned per store
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now()) @db.Timestamptz
+  updatedAt      DateTime @default(now()) @updatedAt @db.Timestamptz
 
-  permissions RolePermission[]
-  userRoles   UserRole[]
+  organization Organization?    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  permissions  RolePermission[]
+  userRoles    UserRole[]
+
+  @@unique([organizationId, code])
 }
 
 model Permission {
@@ -159,11 +171,13 @@ model Organization {
   currencyPrecision     Int                @default(0)
   cashRoundingIncrement Int                @default(0) // 0 = off, 50, 100
   allowNegativeStock    Boolean            @default(false)
+  roleSequence          Int                @default(0) // last custom role number (RID-xxxx)
   createdAt             DateTime           @default(now()) @db.Timestamptz
   updatedAt             DateTime           @updatedAt @db.Timestamptz
 
   members        OrganizationMember[]
   paymentMethods PaymentMethodSetting[]
+  roles          Role[]
   stores         Store[]
   categories     Category[]
   brands         Brand[]
@@ -361,10 +375,10 @@ model Product {
   category     Category?        @relation(fields: [categoryId], references: [id])
   brand        Brand?           @relation(fields: [brandId], references: [id])
   variants     ProductVariant[]
+  // trigram index on name for search: SQL (§3.3)
 
   @@unique([id, organizationId])
   @@index([organizationId, categoryId])
-  // trigram index on name for search: SQL (§3.3)
 }
 
 model ProductVariant {

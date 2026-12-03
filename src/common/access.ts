@@ -7,7 +7,8 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
-import type { PermissionKey, PermissionMap, RoleKey } from '@zawyehtoo/shared';
+import type { Prisma } from '@prisma/client';
+import { ROLE_KEYS, type PermissionKey, type PermissionMap, type RoleKey } from '@zawyehtoo/shared';
 import { context } from './context';
 import { AppError } from './errors';
 import { PrismaService } from './prisma';
@@ -25,47 +26,77 @@ export const AllowPendingPasswordChange = () => SetMetadata(ALLOW_PENDING_PASSWO
 /** The user must hold at least one of these permissions in some scope. Store checks happen in services. */
 export const RequirePermission = (...keys: PermissionKey[]) => SetMetadata(PERMISSIONS, keys);
 
-// ─── Roles (global, seeded; static at runtime) ──────────
+// ─── Roles: six global defaults + each organization's custom roles (D16) ─
 
 export interface RoleInfo {
   id: string;
-  key: RoleKey;
+  key: RoleKey | null;
+  code: string | null;
   name: string;
+  description: string | null;
   storeScoped: boolean;
+  isActive: boolean;
+  organizationId: string | null;
   permissions: PermissionKey[];
 }
 
+const withPermissions = { permissions: true } as const;
+
+function toRoleInfo(r: Prisma.RoleGetPayload<{ include: typeof withPermissions }>): RoleInfo {
+  return {
+    id: r.id,
+    key: r.key as RoleKey | null,
+    code: r.code,
+    name: r.name,
+    description: r.description,
+    storeScoped: r.storeScoped,
+    isActive: r.isActive,
+    organizationId: r.organizationId,
+    permissions: r.permissions.map((p) => p.permissionKey as PermissionKey),
+  };
+}
+
+/**
+ * Role lookups always go through here with an explicit organization filter. Role is not read via
+ * TenantPrisma, which would hide the default roles (organizationId null).
+ */
 @Injectable()
 export class RolesService {
-  private cache?: Promise<RoleInfo[]>;
+  private defaults?: Promise<RoleInfo[]>;
 
   constructor(private readonly prisma: PrismaService) {}
 
-  all(): Promise<RoleInfo[]> {
-    this.cache ??= this.prisma.role
-      .findMany({ include: { permissions: true }, orderBy: { name: 'asc' } })
-      .then((roles) =>
-        roles.map((r) => ({
-          id: r.id,
-          key: r.key as RoleKey,
-          name: r.name,
-          storeScoped: r.storeScoped,
-          permissions: r.permissions.map((p) => p.permissionKey as PermissionKey),
-        })),
-      );
-    return this.cache;
+  /** The six default roles (seeded, static at runtime), in ROLE_KEYS order. */
+  defaultRoles(): Promise<RoleInfo[]> {
+    this.defaults ??= this.prisma.role
+      .findMany({ where: { organizationId: null }, include: withPermissions })
+      .then((roles) => ROLE_KEYS.map((key) => toRoleInfo(roles.find((r) => r.key === key)!)));
+    return this.defaults;
   }
 
   async byKey(key: RoleKey): Promise<RoleInfo> {
-    const role = (await this.all()).find((r) => r.key === key);
+    const role = (await this.defaultRoles()).find((r) => r.key === key);
     if (!role) throw new Error(`Role ${key} not seeded`);
     return role;
   }
 
-  async byId(id: string): Promise<RoleInfo> {
-    const role = (await this.all()).find((r) => r.id === id);
-    if (!role) throw new Error(`Role ${id} not seeded`);
-    return role;
+  /** Default roles followed by the organization's custom roles (by code). */
+  async forOrg(orgId: string): Promise<RoleInfo[]> {
+    const custom = await this.prisma.role.findMany({
+      where: { organizationId: orgId },
+      include: withPermissions,
+      orderBy: { code: 'asc' },
+    });
+    return [...(await this.defaultRoles()), ...custom.map(toRoleInfo)];
+  }
+
+  /** A default role or one of the organization's custom roles; null otherwise. */
+  async find(id: string, orgId: string): Promise<RoleInfo | null> {
+    const role = await this.prisma.role.findFirst({
+      where: { id, OR: [{ organizationId: null }, { organizationId: orgId }] },
+      include: withPermissions,
+    });
+    return role && toRoleInfo(role);
   }
 }
 
@@ -87,10 +118,7 @@ export class AccessService {
   // CACHE_TTL_MS to reach the others. Move to Redis or LISTEN/NOTIFY if that matters.
   private readonly cache = new Map<string, { expires: number; access: Access | null }>();
 
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly roles: RolesService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async load(userId: string, orgId: string): Promise<Access | null> {
     const key = `${userId}:${orgId}`;
@@ -106,19 +134,26 @@ export class AccessService {
     for (const key of this.cache.keys()) if (key.startsWith(`${userId}:`)) this.cache.delete(key);
   }
 
+  /** Call after a role's permissions or status change (affects every holder). */
+  invalidateAll(): void {
+    this.cache.clear();
+  }
+
   private async fetch(userId: string, orgId: string): Promise<Access | null> {
     const member = await this.prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: orgId, userId } },
-      include: { user: true, organization: true, roles: true },
+      include: { user: true, organization: true, roles: { include: { role: { include: withPermissions } } } },
     });
     if (!member || member.status !== 'ACTIVE' || member.organization.status !== 'ACTIVE') return null;
 
     const permissions: PermissionMap = {};
     let isOwner = false;
     for (const assignment of member.roles) {
-      const role = await this.roles.byId(assignment.roleId);
+      const role = assignment.role;
+      if (!role.isActive) continue; // an inactive role grants nothing
       if (role.key === 'OWNER') isOwner = true;
-      for (const p of role.permissions) {
+      for (const { permissionKey } of role.permissions) {
+        const p = permissionKey as PermissionKey;
         const current = permissions[p];
         if (current === 'ALL') continue;
         if (!assignment.storeId) permissions[p] = 'ALL';

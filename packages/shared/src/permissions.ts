@@ -58,6 +58,7 @@ export type RoleKey = (typeof ROLE_KEYS)[number];
 export interface RoleDefinition {
   key: RoleKey;
   name: string;
+  description: string;
   /** true = assigned per store; false = organization-wide */
   storeScoped: boolean;
   permissions: readonly PermissionKey[];
@@ -73,11 +74,12 @@ const PRODUCT_EDIT: PermissionKey[] = [
 ];
 
 export const ROLES: readonly RoleDefinition[] = [
-  { key: 'OWNER', name: 'Organization Owner', storeScoped: false, permissions: PERMISSIONS },
-  { key: 'ADMIN', name: 'Organization Admin', storeScoped: false, permissions: PERMISSIONS },
+  { key: 'OWNER', name: 'Organization Owner', description: 'Full access, including other Owners', storeScoped: false, permissions: PERMISSIONS },
+  { key: 'ADMIN', name: 'Organization Admin', description: 'Full access except changing Owners', storeScoped: false, permissions: PERMISSIONS },
   {
     key: 'STORE_MANAGER',
     name: 'Store Manager',
+    description: 'Runs their stores: staff, stock, registers, sales',
     storeScoped: true,
     permissions: [
       'dashboard.view',
@@ -111,6 +113,7 @@ export const ROLES: readonly RoleDefinition[] = [
   {
     key: 'CASHIER',
     name: 'Cashier',
+    description: 'Sells at the POS and handles their register',
     storeScoped: true,
     permissions: [
       'store.view',
@@ -131,6 +134,7 @@ export const ROLES: readonly RoleDefinition[] = [
   {
     key: 'INVENTORY_STAFF',
     name: 'Inventory Staff',
+    description: 'Manages products and stock',
     storeScoped: true,
     permissions: [
       'dashboard.view',
@@ -144,6 +148,7 @@ export const ROLES: readonly RoleDefinition[] = [
   {
     key: 'ACCOUNTANT',
     name: 'Accountant',
+    description: 'Read-only sales, cost and reports',
     storeScoped: false,
     permissions: [
       'dashboard.view',
@@ -167,3 +172,78 @@ export const ROLES_GRANTABLE_BY_STORE_MANAGERS: readonly RoleKey[] = ['CASHIER',
 
 /** Effective permissions: permission → "ALL" stores or the list of store ids. */
 export type PermissionMap = Partial<Record<PermissionKey, 'ALL' | string[]>>;
+
+// ─── Permission grid (custom role editor, D16) ──────────
+
+export const GRID_COLUMNS = ['view', 'create', 'edit', 'delete'] as const;
+export type GridColumn = (typeof GRID_COLUMNS)[number];
+
+export interface PermissionGridRow {
+  label: string;
+  /** Permission per standard column; missing = not applicable. */
+  cells: Partial<Record<GridColumn, PermissionKey>>;
+  /** Actions that don't fit View/Create/Edit/Delete. */
+  other: { key: PermissionKey; label: string }[];
+}
+
+/** Every permission appears exactly once (checked in tests). */
+export const PERMISSION_GRID: readonly PermissionGridRow[] = [
+  { label: 'Dashboard', cells: { view: 'dashboard.view' }, other: [] },
+  {
+    label: 'Business settings',
+    cells: { view: 'organization.view', edit: 'organization.update' },
+    other: [{ key: 'settings.update', label: 'Settings and payments' }],
+  },
+  {
+    label: 'Stores',
+    cells: { view: 'store.view', create: 'store.create', edit: 'store.update', delete: 'store.archive' },
+    other: [],
+  },
+  {
+    label: 'Employees',
+    cells: { view: 'user.view', create: 'user.create', edit: 'user.update', delete: 'user.deactivate' },
+    other: [{ key: 'user.assign_role', label: 'Assign any role' }],
+  },
+  { label: 'Roles', cells: { edit: 'role.manage' }, other: [] },
+  {
+    label: 'Products',
+    cells: { view: 'product.view', create: 'product.create', edit: 'product.update', delete: 'product.archive' },
+    other: [
+      { key: 'product.view_cost', label: 'See cost and margin' },
+      { key: 'product.import', label: 'Import CSV' },
+    ],
+  },
+  {
+    label: 'Inventory',
+    cells: { view: 'inventory.view' },
+    other: [
+      { key: 'inventory.adjust', label: 'Adjust stock' },
+      { key: 'inventory.receive', label: 'Receive stock' },
+    ],
+  },
+  {
+    label: 'Registers',
+    cells: { view: 'register.view_history', edit: 'register.manage' },
+    other: [
+      { key: 'register.open', label: 'Open' },
+      { key: 'register.close', label: 'Close' },
+      { key: 'register.force_close', label: 'Force close' },
+      { key: 'cash.movement', label: 'Cash in/out' },
+    ],
+  },
+  {
+    label: 'POS and sales',
+    cells: { view: 'sale.view', create: 'sale.create' },
+    other: [
+      { key: 'pos.access', label: 'Open the POS' },
+      { key: 'discount.apply', label: 'Give discounts' },
+    ],
+  },
+  {
+    label: 'Customers',
+    cells: { view: 'customer.view', create: 'customer.create', edit: 'customer.update' },
+    other: [],
+  },
+  { label: 'Reports', cells: { view: 'report.view' }, other: [{ key: 'report.export', label: 'Export CSV' }] },
+  { label: 'Audit log', cells: { view: 'audit.view' }, other: [] },
+];

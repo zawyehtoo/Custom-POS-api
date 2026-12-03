@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
-import { bearer, createStore, createUser, http, loginStaff, registerOrg, startApp } from './helpers';
+import { bearer, createStore, createUser, http, loginStaff, registerOrg, startApp, R } from './helpers';
 
 let app: INestApplication;
 const prisma = new PrismaClient();
@@ -26,7 +26,7 @@ describe('stores', () => {
   it('limits store-scoped users to their stores', async () => {
     const org = await registerOrg();
     const other = await createStore(org.token);
-    const manager = await createUser(org.token, { roles: [{ roleKey: 'STORE_MANAGER', storeId: org.storeId }] });
+    const manager = await createUser(org.token, { roles: [{ roleId: R.STORE_MANAGER, storeId: org.storeId }] });
     const token = await loginStaff(manager.loginId);
 
     const list = await http().get('/api/v1/stores').set(bearer(token)).expect(200);
@@ -75,7 +75,7 @@ describe('registers', () => {
 
   it('cashiers can list but not manage registers', async () => {
     const org = await registerOrg();
-    const cashier = await createUser(org.token, { roles: [{ roleKey: 'CASHIER', storeId: org.storeId }] });
+    const cashier = await createUser(org.token, { roles: [{ roleId: R.CASHIER, storeId: org.storeId }] });
     const token = await loginStaff(cashier.loginId);
     await http().get('/api/v1/registers').set(bearer(token)).expect(200);
     await http().post('/api/v1/registers').set(bearer(token)).send({ storeId: org.storeId, name: 'X' }).expect(403);
@@ -105,7 +105,7 @@ describe('settings and payment methods', () => {
 
   it('cashiers cannot change settings', async () => {
     const org = await registerOrg();
-    const cashier = await createUser(org.token, { roles: [{ roleKey: 'CASHIER', storeId: org.storeId }] });
+    const cashier = await createUser(org.token, { roles: [{ roleId: R.CASHIER, storeId: org.storeId }] });
     const token = await loginStaff(cashier.loginId);
     await http().patch('/api/v1/settings').set(bearer(token)).send({ allowNegativeStock: true }).expect(403);
     await http().get('/api/v1/payment-methods').set(bearer(token)).expect(200);

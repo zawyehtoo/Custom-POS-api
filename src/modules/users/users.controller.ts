@@ -17,12 +17,6 @@ export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @RequirePermission('user.view')
-  @Get('roles')
-  roles() {
-    return this.users.listRoles();
-  }
-
-  @RequirePermission('user.view')
   @Get('users')
   list(@Query(new ZodPipe(listUsersQuery)) query: z.output<typeof listUsersQuery>) {
     return this.users.list(query);

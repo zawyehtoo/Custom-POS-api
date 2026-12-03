@@ -390,7 +390,7 @@ Items marked ⛔ block the Prisma schema.
 |---|---|---|
 | ⛔ D1 | **Identity model** | Global `User` + `OrganizationMember`. MVP UI assumes one org per user. Access JWT carries `userId` + `orgId`. Permissions are loaded per request |
 | ⛔ D2 | **Catalog model** | Every product has ≥1 variant. SKU, barcode(s), price and cost on the variant. Drop `StoreProduct`. Single org-wide price. Add `trackInventory` flag |
-| ⛔ D3 | **RBAC scope** | Six fixed default roles (Appendix D), stored as data. Roles assignable org-wide or per store. No custom role editor in MVP. Add missing permissions. Drop `refund.approve` and `inventory.transfer` |
+| ⛔ D3 | **RBAC scope** | Six fixed default roles (Appendix D), stored as data. Roles assignable org-wide or per store. No custom role editor in MVP *(changed by D16 on 2026-12-03: custom roles added before M2, see PRD §4.1)*. Add missing permissions. Drop `refund.approve` and `inventory.transfer` |
 | ⛔ D4 | **Money and rounding** | `NUMERIC(18,2)`, Decimal math, money as strings in the API. Round to whole kyat, half-up, per line. Cash rounding to 50/100 Ks as an optional org setting, **default off** |
 | ⛔ D5 | **Discounts and price override** | Ad-hoc line + cart discounts (% / fixed) with `discount.apply`. Cart discount allocated pro-rata. **Price override: not in MVP** (or gated by `price.override` if bargaining shops are pilot customers — your call) |
 | ⛔ D6 | **Void vs refund** | Void = whole sale, only while the original session is open, auto-restock. Refund = item/qty-based, single-step, per-line restock choice, paid from the refunder's current session, reported on the refund date |

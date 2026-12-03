@@ -9,8 +9,8 @@ export async function seed(prisma: PrismaClient): Promise<void> {
   for (const def of ROLES) {
     const role = await prisma.role.upsert({
       where: { key: def.key },
-      update: { name: def.name, storeScoped: def.storeScoped },
-      create: { key: def.key, name: def.name, storeScoped: def.storeScoped },
+      update: { name: def.name, description: def.description, storeScoped: def.storeScoped },
+      create: { key: def.key, name: def.name, description: def.description, storeScoped: def.storeScoped },
     });
     await prisma.rolePermission.deleteMany({
       where: { roleId: role.id, permissionKey: { notIn: [...def.permissions] } },

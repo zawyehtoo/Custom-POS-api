@@ -367,12 +367,16 @@ Columns: product_name*, variant_name, sku, barcode, price*, cost, category, bran
 | GET | /registers?storeId= | store.view | |
 | POST / PATCH | /registers, /registers/:id | register.manage | `{ storeId, name }`. Archive needs no open session |
 | GET | /users?search=&status=&storeId=&page= | user.view | Store Managers see users of their stores |
-| POST | /users | user.create | `{ name, usernameSuffix?, phone?, email?, password, roles: [{ roleKey, storeId? }] }`. Sets `mustChangePassword` |
+| POST | /users | user.create | `{ name, usernameSuffix?, phone?, email?, password, roles: [{ roleId, storeId? }] }` *(roleId since D16)*. Sets `mustChangePassword` |
 | GET / PATCH | /users/:id | user.view / user.update | `{ name?, phone?, email? }` |
 | PUT | /users/:id/roles | user.assign_role | Replaces all assignments. `ROLE_ESCALATION`, `LAST_OWNER` |
 | POST | /users/:id/deactivate, /activate | user.deactivate | Revokes refresh tokens |
 | POST | /users/:id/reset-password | user.update | `{ newPassword }`. Sets `mustChangePassword` |
-| GET | /roles | user.view | Roles with permission lists |
+| GET | /roles | user.view | Default + this business's custom roles, with permissions and active-user counts |
+| POST | /roles | role.manage | *(D16)* `{ name, description?, storeScoped, permissions[] }`. `ROLE_ESCALATION`, `DUPLICATE` |
+| GET | /roles/:id | user.view | One role |
+| PATCH | /roles/:id | role.manage | `{ name?, description?, permissions? }`. Default roles: `FORBIDDEN` |
+| POST | /roles/:id/deactivate, /activate | role.manage | Deactivate blocked while active employees hold it (`ROLE_IN_USE`) |
 | GET / POST | /categories, /brands | product.view / product.create | Small lists, no paging |
 | PATCH | /categories/:id, /brands/:id | product.update | `{ name?, status? }` |
 | GET | /products?search=&categoryId=&brandId=&status=&page= | product.view | |
@@ -572,7 +576,7 @@ src/
 | Stores | store.view | List: code, name, status, registers count. Store detail: edit form, registers list (add, rename, archive). Archiving with open sessions shows the blocking sessions |
 | Employees | user.view | List: name, login, roles (with stores), status. Filter by store and status |
 | New / edit employee | user.create / user.update | Name. Login: username (shown with the org prefix, e.g. `shwe.` + input), phone and/or email (at least one). Temporary password with **Generate**. Role assignments: role + stores (hidden for org-wide roles). Roles the user can't grant are disabled. Detail page: **Reset password**, **Deactivate** (confirm) |
-| Roles | user.view | Read-only matrix of the six roles and their permissions |
+| Roles | user.view | *(D16)* List of default and custom roles (code, name, scope, active users, status). `role.manage`: create/edit a custom role on a permission grid (View/Create/Edit/Delete + Other), activate/deactivate, duplicate. Default roles are read-only |
 | Products | product.view | Search; filters category, brand, status. Columns: image, name, variants, SKU (single-variant) or "3 variants", price or price range, status. Actions: **New**, **Import**, **Print labels** (selected rows) |
 | Product form | product.create / update | Name, description, category and brand (pick or create inline), unit, image upload, "Track stock" toggle. "Has variants" toggle: off → one price, SKU, cost, barcodes; on → editable table of variant rows. **Generate** barcode button. Inline Zawgyi warning with **Convert**. Cost fields hidden without product.view_cost |
 | Import | product.import | Step 1: download template, upload CSV, optional store for opening stock. Step 2: results (valid rows, error table with row, column and message, preview). Step 3: **Import** (confirm) → summary |

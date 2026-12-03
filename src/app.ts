@@ -22,6 +22,8 @@ import { RegistersController } from './modules/registers/registers.controller';
 import { RegistersService } from './modules/registers/registers.service';
 import { StoresController } from './modules/stores/stores.controller';
 import { StoresService } from './modules/stores/stores.service';
+import { RolesController } from './modules/roles/roles.controller';
+import { RolesAdminService } from './modules/roles/roles.service';
 import { UsersController } from './modules/users/users.controller';
 import { UsersService } from './modules/users/users.service';
 
@@ -54,6 +56,7 @@ class HealthController {
     StoresController,
     RegistersController,
     UsersController,
+    RolesController,
     AuditController,
   ],
   providers: [
@@ -68,6 +71,7 @@ class HealthController {
     StoresService,
     RegistersService,
     UsersService,
+    RolesAdminService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })

@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import { bearer, createUser, http, registerOrg, startApp, type Org } from './helpers';
+import { bearer, createUser, http, registerOrg, startApp, type Org, R } from './helpers';
 
 /**
  * Cross-tenant suite (BR-020, Technical Plan Part 2 §11.2): organization B's Owner uses
@@ -11,6 +11,7 @@ interface Resources {
   storeId: string;
   registerId: string;
   userId: string;
+  roleId: string;
 }
 
 type Call = { method: 'get' | 'post' | 'patch' | 'put'; path: string; body?: object };
@@ -21,9 +22,13 @@ const CASES: Record<string, (r: Resources) => Call> = {
   'PATCH /registers/:id': (r) => ({ method: 'patch', path: `/registers/${r.registerId}`, body: { name: 'Hijack' } }),
   'GET /users/:id': (r) => ({ method: 'get', path: `/users/${r.userId}` }),
   'PATCH /users/:id': (r) => ({ method: 'patch', path: `/users/${r.userId}`, body: { name: 'Hijack' } }),
-  'PUT /users/:id/roles': (r) => ({ method: 'put', path: `/users/${r.userId}/roles`, body: { roles: [{ roleKey: 'ACCOUNTANT' }] } }),
+  'PUT /users/:id/roles': (r) => ({ method: 'put', path: `/users/${r.userId}/roles`, body: { roles: [{ roleId: R.ACCOUNTANT }] } }),
   'POST /users/:id/deactivate': (r) => ({ method: 'post', path: `/users/${r.userId}/deactivate` }),
   'POST /users/:id/activate': (r) => ({ method: 'post', path: `/users/${r.userId}/activate` }),
+  'GET /roles/:id': (r) => ({ method: 'get', path: `/roles/${r.roleId}` }),
+  'PATCH /roles/:id': (r) => ({ method: 'patch', path: `/roles/${r.roleId}`, body: { name: 'Hijack' } }),
+  'POST /roles/:id/deactivate': (r) => ({ method: 'post', path: `/roles/${r.roleId}/deactivate` }),
+  'POST /roles/:id/activate': (r) => ({ method: 'post', path: `/roles/${r.roleId}/activate` }),
   'POST /users/:id/reset-password': (r) => ({ method: 'post', path: `/users/${r.userId}/reset-password`, body: { newPassword: 'hijacked1' } }),
 };
 
@@ -34,7 +39,12 @@ const REFERENCE_CASES: Record<string, (r: Resources) => Call> = {
   'POST /users (role storeId)': (r) => ({
     method: 'post',
     path: '/users',
-    body: { name: 'X', usernameSuffix: 'hijack', password: 'temporary1', roles: [{ roleKey: 'CASHIER', storeId: r.storeId }] },
+    body: { name: 'X', usernameSuffix: 'hijack', password: 'temporary1', roles: [{ roleId: R.CASHIER, storeId: r.storeId }] },
+  }),
+  'POST /users (custom roleId)': (r) => ({
+    method: 'post',
+    path: '/users',
+    body: { name: 'X', usernameSuffix: 'hijack2', password: 'temporary1', roles: [{ roleId: r.roleId }] },
   }),
 };
 
@@ -48,8 +58,13 @@ beforeAll(async () => {
   a = await registerOrg();
   b = await registerOrg();
   const register = await http().post('/api/v1/registers').set(bearer(a.token)).send({ storeId: a.storeId, name: 'Till' }).expect(201);
-  const user = await createUser(a.token, { roles: [{ roleKey: 'CASHIER', storeId: a.storeId }] });
-  resources = { storeId: a.storeId, registerId: register.body.id, userId: user.id };
+  const user = await createUser(a.token, { roles: [{ roleId: R.CASHIER, storeId: a.storeId }] });
+  const role = await http()
+    .post('/api/v1/roles')
+    .set(bearer(a.token))
+    .send({ name: 'Auditor', storeScoped: false, permissions: ['report.view'] })
+    .expect(201);
+  resources = { storeId: a.storeId, registerId: register.body.id, userId: user.id, roleId: role.body.id };
 });
 afterAll(() => app.close());
 
@@ -71,6 +86,7 @@ describe('lists never include another organization’s records', () => {
     ['/stores', () => resources.storeId],
     ['/registers', () => resources.registerId],
     ['/users', () => resources.userId],
+    ['/roles', () => resources.roleId],
     [`/audit-logs`, () => resources.userId],
   ])('%s', async (path, idOf) => {
     const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);

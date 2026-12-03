@@ -1,14 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { OrganizationMember, Prisma, Store, User, UserRole } from '@prisma/client';
+import type { OrganizationMember, Prisma, Role, Store, User, UserRole } from '@prisma/client';
 import {
-  ROLE_KEYS,
   ROLES_GRANTABLE_BY_STORE_MANAGERS,
   type createUserSchema,
   type listUsersQuery,
   type Paginated,
   type PermissionKey,
   type RoleAssignmentInput,
-  type RoleDto,
+  type RoleKey,
   type updateUserSchema,
   type UserDto,
 } from '@zawyehtoo/shared';
@@ -23,8 +22,13 @@ import { PrismaService, TENANT_PRISMA, type TenantPrisma } from '../../common/pr
 import { AuthService } from '../auth/auth.service';
 import { StoresService } from '../stores/stores.service';
 
-type Member = OrganizationMember & { user: User; roles: (UserRole & { store: Store | null })[] };
-const include = { user: true, roles: { include: { store: true } } } as const;
+type Assigned = UserRole & { store: Store | null; role: Role };
+type Member = OrganizationMember & { user: User; roles: Assigned[] };
+const include = { user: true, roles: { include: { store: true, role: true } } } as const;
+
+/** Default role key, or null for a custom role (never grantable by Store Managers). */
+const grantableByStoreManagers = (key: string | null) =>
+  key !== null && ROLES_GRANTABLE_BY_STORE_MANAGERS.includes(key as RoleKey);
 
 interface Assignment {
   roleId: string;
@@ -44,16 +48,6 @@ export class UsersService {
   ) {}
 
   // ─── Reads ────────────────────────────────────────────
-
-  async listRoles(): Promise<RoleDto[]> {
-    const all = await this.roles.all();
-    return ROLE_KEYS.map((key) => all.find((r) => r.key === key)!).map((r) => ({
-      key: r.key,
-      name: r.name,
-      storeScoped: r.storeScoped,
-      permissions: r.permissions,
-    }));
-  }
 
   async list(query: z.output<typeof listUsersQuery>): Promise<Paginated<UserDto>> {
     const scope = storeScope('user.view');
@@ -82,7 +76,7 @@ export class UsersService {
       }),
       this.db.organizationMember.count({ where }),
     ]);
-    return paginated(await Promise.all(rows.map((m) => this.toDto(m))), total, query);
+    return paginated(rows.map((m) => this.toDto(m)), total, query);
   }
 
   async get(userId: string): Promise<UserDto> {
@@ -152,7 +146,7 @@ export class UsersService {
     const staysOwner = assignments.some((a) => a.roleId === owner.id);
     if (wasOwner && !staysOwner) await this.assertNotLastOwner(userId);
 
-    const before = await this.describeRoles(target.roles);
+    const before = this.describeRoles(target.roles);
     await this.db.$transaction(async (tx) => {
       await tx.userRole.deleteMany({ where: { userId } });
       await tx.userRole.createMany({
@@ -176,7 +170,7 @@ export class UsersService {
     }
     const target = await this.findOr404(userId);
     await this.assertCanManage(target, 'user.deactivate');
-    if (!active && (await this.isOwner(target))) await this.assertNotLastOwner(userId);
+    if (!active && this.isOwner(target)) await this.assertNotLastOwner(userId);
 
     await this.db.$transaction(async (tx) => {
       await tx.organizationMember.update({
@@ -239,9 +233,8 @@ export class UsersService {
     return member;
   }
 
-  private async isOwner(member: Member): Promise<boolean> {
-    const owner = await this.roles.byKey('OWNER');
-    return member.roles.some((r) => r.roleId === owner.id);
+  private isOwner(member: Member): boolean {
+    return member.roles.some((r) => r.role.key === 'OWNER');
   }
 
   /**
@@ -251,18 +244,14 @@ export class UsersService {
   private async assertCanManage(target: Member, permission: PermissionKey): Promise<void> {
     const scope = storeScope(permission);
     if (scope === 'ALL') {
-      if ((await this.isOwner(target)) && !auth().isOwner) {
+      if (this.isOwner(target) && !auth().isOwner) {
         throw new AppError('FORBIDDEN', 'Only an Owner can change another Owner');
       }
       return;
     }
-    const roles = await Promise.all(target.roles.map(async (r) => ({ r, role: await this.roles.byId(r.roleId) })));
     const manageable =
-      roles.length > 0 &&
-      roles.every(
-        ({ r, role }) =>
-          ROLES_GRANTABLE_BY_STORE_MANAGERS.includes(role.key) && r.storeId && scope.includes(r.storeId),
-      );
+      target.roles.length > 0 &&
+      target.roles.every((r) => grantableByStoreManagers(r.role.key) && r.storeId && scope.includes(r.storeId));
     if (!manageable) {
       throw new AppError('FORBIDDEN', 'You can only manage cashiers and inventory staff in your stores');
     }
@@ -272,10 +261,17 @@ export class UsersService {
   private async validateAssignments(input: RoleAssignmentInput[]): Promise<Assignment[]> {
     const result = new Map<string, Assignment>();
     for (const [index, a] of input.entries()) {
-      const role = await this.roles.byKey(a.roleKey);
+      // 404 for unknown ids and other organizations' roles (D10)
+      const role = await this.roles.find(a.roleId, auth().orgId);
+      if (!role) throw notFound('Role');
       const storeId = a.storeId ?? null;
       const path = `roles.${index}.storeId`;
 
+      if (!role.isActive) {
+        throw new AppError('VALIDATION_ERROR', `${role.name} is inactive`, [
+          { path: `roles.${index}.roleId`, message: 'This role is inactive' },
+        ]);
+      }
       if (role.storeScoped && !storeId) {
         throw new AppError('VALIDATION_ERROR', `${role.name} must be assigned to a store`, [
           { path, message: 'Choose a store' },
@@ -294,7 +290,7 @@ export class UsersService {
       }
       if (
         !holdsAnywhere('user.assign_role') &&
-        (!ROLES_GRANTABLE_BY_STORE_MANAGERS.includes(role.key) || !can('user.create', storeId))
+        (!grantableByStoreManagers(role.key) || !can('user.create', storeId))
       ) {
         throw new AppError('ROLE_ESCALATION', 'You can only grant Cashier or Inventory Staff roles in your stores');
       }
@@ -338,13 +334,11 @@ export class UsersService {
     }
   }
 
-  private describeRoles(roles: (UserRole & { store: Store | null })[]) {
-    return Promise.all(
-      roles.map(async (r) => ({ roleKey: (await this.roles.byId(r.roleId)).key, storeId: r.storeId })),
-    );
+  private describeRoles(roles: Assigned[]) {
+    return roles.map((r) => ({ roleId: r.roleId, role: r.role.name, storeId: r.storeId }));
   }
 
-  private async toDto(m: Member): Promise<UserDto> {
+  private toDto(m: Member): UserDto {
     return {
       id: m.user.id,
       name: m.user.name,
@@ -353,12 +347,13 @@ export class UsersService {
       username: m.user.username,
       status: m.status,
       mustChangePassword: m.user.mustChangePassword,
-      roles: await Promise.all(
-        m.roles.map(async (r) => {
-          const role = await this.roles.byId(r.roleId);
-          return { roleKey: role.key, roleName: role.name, storeId: r.storeId, storeName: r.store?.name ?? null };
-        }),
-      ),
+      roles: m.roles.map((r) => ({
+        roleId: r.roleId,
+        roleKey: r.role.key as RoleKey | null,
+        roleName: r.role.name,
+        storeId: r.storeId,
+        storeName: r.store?.name ?? null,
+      })),
       createdAt: m.createdAt.toISOString(),
     };
   }

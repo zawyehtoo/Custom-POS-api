@@ -1,4 +1,4 @@
-import { isZawgyi, normalizeMyanmarPhone, phone, zawgyiProbability } from '@zawyehtoo/shared';
+import { PERMISSION_GRID, PERMISSIONS, isZawgyi, normalizeMyanmarPhone, phone, zawgyiProbability } from '@zawyehtoo/shared';
 
 describe('Zawgyi detection', () => {
   it.each([
@@ -30,5 +30,12 @@ describe('Myanmar phone numbers', () => {
 
   it('rejects non-mobile numbers', () => {
     expect(phone.safeParse('01 234567').success).toBe(false);
+  });
+});
+
+describe('permission grid', () => {
+  it('shows every permission exactly once', () => {
+    const keys = PERMISSION_GRID.flatMap((row) => [...Object.values(row.cells), ...row.other.map((o) => o.key)]);
+    expect([...keys].sort()).toEqual([...PERMISSIONS].sort());
   });
 });

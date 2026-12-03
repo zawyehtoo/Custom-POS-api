@@ -1,6 +1,6 @@
 {
   "name": "@zawyehtoo/shared",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared contracts for RetailPOS: Zod schemas, permissions, error codes",
   "repository": {
     "type": "git",
