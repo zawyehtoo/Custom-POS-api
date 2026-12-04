@@ -25,6 +25,17 @@ import { StoresService } from './modules/stores/stores.service';
 import { RolesController } from './modules/roles/roles.controller';
 import { RolesAdminService } from './modules/roles/roles.service';
 import { UsersController } from './modules/users/users.controller';
+import {
+  BrandsController,
+  CategoriesController,
+  ProductsController,
+  UploadsController,
+  VariantsController,
+} from './modules/catalog/catalog.controller';
+import { CatalogService } from './modules/catalog/catalog.service';
+import { ImportService } from './modules/catalog/import.service';
+import { NamesService } from './modules/catalog/names.service';
+import { UploadsService } from './modules/catalog/uploads.service';
 import { UsersService } from './modules/users/users.service';
 
 @Controller('health')
@@ -57,6 +68,11 @@ class HealthController {
     RegistersController,
     UsersController,
     RolesController,
+    CategoriesController,
+    BrandsController,
+    ProductsController,
+    VariantsController,
+    UploadsController,
     AuditController,
   ],
   providers: [
@@ -72,6 +88,10 @@ class HealthController {
     RegistersService,
     UsersService,
     RolesAdminService,
+    CatalogService,
+    NamesService,
+    ImportService,
+    UploadsService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })

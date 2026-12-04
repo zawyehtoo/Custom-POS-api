@@ -16,6 +16,12 @@ const schema = z.object({
   THROTTLE_LIMIT: z.coerce.number().int().positive().default(10),
   AWS_REGION: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
+  /** Product images (P4). Without S3_BUCKET, image uploads are turned off. */
+  S3_BUCKET: z.string().optional(),
+  /** Public base URL of the bucket, e.g. https://bucket.s3.ap-southeast-1.amazonaws.com */
+  S3_PUBLIC_URL: z.url().optional(),
+  /** Only for S3-compatible storage other than AWS. */
+  S3_ENDPOINT: z.url().optional(),
 });
 
 export type Config = z.infer<typeof schema>;

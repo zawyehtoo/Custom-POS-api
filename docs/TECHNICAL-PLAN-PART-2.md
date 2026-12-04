@@ -128,6 +128,7 @@ The Zod schemas in `@zawyehtoo/shared` are the exact contract. This section defi
 | 409 | `OPENING_STOCK_EXISTS` | Opening stock already recorded for this store and variant **[P7]** |
 | 413 | `FILE_TOO_LARGE` | Import or upload above the limit |
 | 429 | `RATE_LIMITED` | Too many requests, or account temporarily locked |
+| 503 | `UPLOADS_NOT_CONFIGURED` | Image upload requested on a server without S3 settings *(added in M2)* |
 
 ### 7.3 Critical contracts
 

@@ -12,9 +12,16 @@ interface Resources {
   registerId: string;
   userId: string;
   roleId: string;
+  productId: string;
+  variantId: string;
+  barcodeId: string;
+  categoryId: string;
+  brandId: string;
+  /** Organization B's own product, for reference cases. */
+  bProductId: string;
 }
 
-type Call = { method: 'get' | 'post' | 'patch' | 'put'; path: string; body?: object };
+type Call = { method: 'get' | 'post' | 'patch' | 'put' | 'delete'; path: string; body?: object };
 
 const CASES: Record<string, (r: Resources) => Call> = {
   'GET /stores/:id': (r) => ({ method: 'get', path: `/stores/${r.storeId}` }),
@@ -30,6 +37,14 @@ const CASES: Record<string, (r: Resources) => Call> = {
   'POST /roles/:id/deactivate': (r) => ({ method: 'post', path: `/roles/${r.roleId}/deactivate` }),
   'POST /roles/:id/activate': (r) => ({ method: 'post', path: `/roles/${r.roleId}/activate` }),
   'POST /users/:id/reset-password': (r) => ({ method: 'post', path: `/users/${r.userId}/reset-password`, body: { newPassword: 'hijacked1' } }),
+  'PATCH /categories/:id': (r) => ({ method: 'patch', path: `/categories/${r.categoryId}`, body: { name: 'Hijack' } }),
+  'PATCH /brands/:id': (r) => ({ method: 'patch', path: `/brands/${r.brandId}`, body: { name: 'Hijack' } }),
+  'GET /products/:id': (r) => ({ method: 'get', path: `/products/${r.productId}` }),
+  'PATCH /products/:id': (r) => ({ method: 'patch', path: `/products/${r.productId}`, body: { name: 'Hijack' } }),
+  'POST /products/:id/variants': (r) => ({ method: 'post', path: `/products/${r.productId}/variants`, body: { name: 'Hijack', price: '1' } }),
+  'PATCH /variants/:id': (r) => ({ method: 'patch', path: `/variants/${r.variantId}`, body: { price: '1' } }),
+  'POST /variants/:id/barcodes': (r) => ({ method: 'post', path: `/variants/${r.variantId}/barcodes`, body: {} }),
+  'DELETE /variants/:id/barcodes/:barcodeId': (r) => ({ method: 'delete', path: `/variants/${r.variantId}/barcodes/${r.barcodeId}` }),
 };
 
 /** Endpoints that take another organization's id in the body or query rather than the path. */
@@ -46,6 +61,11 @@ const REFERENCE_CASES: Record<string, (r: Resources) => Call> = {
     path: '/users',
     body: { name: 'X', usernameSuffix: 'hijack2', password: 'temporary1', roles: [{ roleId: r.roleId }] },
   }),
+  'POST /products (categoryId)': (r) => ({ method: 'post', path: '/products', body: { name: 'X', categoryId: r.categoryId, variants: [{ price: '1' }] } }),
+  'POST /products (brandId)': (r) => ({ method: 'post', path: '/products', body: { name: 'X', brandId: r.brandId, variants: [{ price: '1' }] } }),
+  'PATCH /products/:id (categoryId)': (r) => ({ method: 'patch', path: `/products/${r.bProductId}`, body: { categoryId: r.categoryId } }),
+  'GET /variants/search?storeId': (r) => ({ method: 'get', path: `/variants/search?q=x&storeId=${r.storeId}` }),
+  'GET /variants/lookup (A barcode)': () => ({ method: 'get', path: '/variants/lookup?code=XTENANT1' }),
 };
 
 let app: INestApplication;
@@ -64,7 +84,28 @@ beforeAll(async () => {
     .set(bearer(a.token))
     .send({ name: 'Auditor', storeScoped: false, permissions: ['report.view'] })
     .expect(201);
-  resources = { storeId: a.storeId, registerId: register.body.id, userId: user.id, roleId: role.body.id };
+  const post = (path: string, body: object) => http().post(`/api/v1${path}`).set(bearer(a.token)).send(body).expect(201);
+  const category = await post('/categories', { name: 'Drinks' });
+  const brand = await post('/brands', { name: 'Fizz' });
+  const product = await post('/products', {
+    name: 'Cola',
+    categoryId: category.body.id,
+    brandId: brand.body.id,
+    variants: [{ sku: 'XTENANT1', price: '1000', barcodes: ['XTENANT2'] }],
+  });
+  const variant = product.body.variants[0];
+  resources = {
+    storeId: a.storeId,
+    registerId: register.body.id,
+    userId: user.id,
+    roleId: role.body.id,
+    productId: product.body.id,
+    variantId: variant.id,
+    barcodeId: variant.barcodes[0].id,
+    categoryId: category.body.id,
+    brandId: brand.body.id,
+    bProductId: (await http().post('/api/v1/products').set(bearer(b.token)).send({ name: 'Own', variants: [{ price: '1' }] }).expect(201)).body.id,
+  };
 });
 afterAll(() => app.close());
 
@@ -88,6 +129,10 @@ describe('lists never include another organization’s records', () => {
     ['/users', () => resources.userId],
     ['/roles', () => resources.roleId],
     [`/audit-logs`, () => resources.userId],
+    ['/products', () => resources.productId],
+    ['/categories', () => resources.categoryId],
+    ['/brands', () => resources.brandId],
+    ['/variants/search?q=Cola', () => resources.variantId],
   ])('%s', async (path, idOf) => {
     const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);
     expect(JSON.stringify(res.body)).not.toContain(idOf());
@@ -100,6 +145,9 @@ describe('organization A is untouched', () => {
     expect(store.body.name).toBe('Main');
     const user = await http().get(`/api/v1/users/${resources.userId}`).set(bearer(a.token)).expect(200);
     expect(user.body).toMatchObject({ name: 'Staff', status: 'ACTIVE' });
+    const product = await http().get(`/api/v1/products/${resources.productId}`).set(bearer(a.token)).expect(200);
+    expect(product.body).toMatchObject({ name: 'Cola', categoryName: 'Drinks', brandName: 'Fizz' });
+    expect(product.body.variants[0]).toMatchObject({ price: '1000', barcodes: [{ code: 'XTENANT2' }] });
   });
 });
 
