@@ -11,7 +11,7 @@ Requires Node 22+ and Docker.
 
 ```bash
 cp .env.example .env
-docker compose -f docker-compose.dev.yml up -d   # PostgreSQL on localhost:5433
+docker compose -f docker-compose.dev.yml up -d   # PostgreSQL on :5433, MinIO (images) on :9100, console :9101
 npm install
 npm run build                                    # shared package, Prisma client, API
 npx prisma migrate deploy

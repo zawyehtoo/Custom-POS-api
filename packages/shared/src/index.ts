@@ -8,3 +8,4 @@ export * from './schemas/organization';
 export * from './schemas/users';
 export * from './zawgyi/converter';
 export * from './schemas/catalog';
+export * from './schemas/inventory';

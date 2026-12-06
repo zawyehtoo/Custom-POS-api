@@ -379,6 +379,7 @@ export class CatalogService {
       unit: v.product.unit,
       imageUrl: imageUrl(v.product.imageKey),
       trackInventory: v.product.trackInventory,
+      cost: holdsAnywhere('product.view_cost') ? v.cost.toString() : null,
       ...(storeId && { quantity: v.inventory?.[0]?.quantity.toString() ?? '0' }),
     };
   }

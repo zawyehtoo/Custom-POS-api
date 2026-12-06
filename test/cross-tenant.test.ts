@@ -17,8 +17,10 @@ interface Resources {
   barcodeId: string;
   categoryId: string;
   brandId: string;
-  /** Organization B's own product, for reference cases. */
+  receiptId: string;
+  /** Organization B's own product and variant, for reference cases. */
   bProductId: string;
+  bVariantId: string;
 }
 
 type Call = { method: 'get' | 'post' | 'patch' | 'put' | 'delete'; path: string; body?: object };
@@ -45,6 +47,30 @@ const CASES: Record<string, (r: Resources) => Call> = {
   'PATCH /variants/:id': (r) => ({ method: 'patch', path: `/variants/${r.variantId}`, body: { price: '1' } }),
   'POST /variants/:id/barcodes': (r) => ({ method: 'post', path: `/variants/${r.variantId}/barcodes`, body: {} }),
   'DELETE /variants/:id/barcodes/:barcodeId': (r) => ({ method: 'delete', path: `/variants/${r.variantId}/barcodes/${r.barcodeId}` }),
+  'GET /inventory/receipts/:id': (r) => ({ method: 'get', path: `/inventory/receipts/${r.receiptId}` }),
+};
+
+/** Stock writes, once with A's store and B's variant, once with B's store and A's variant. */
+const stockWrites = (r: Resources, bStoreId: string) => {
+  const cases: Record<string, Call> = {};
+  for (const [label, storeId, variantId] of [
+    ['storeId', r.storeId, r.bVariantId],
+    ['variantId', bStoreId, r.variantId],
+  ]) {
+    cases[`POST /inventory/opening (${label})`] = { method: 'post', path: '/inventory/opening', body: { storeId, lines: [{ variantId, quantity: '1' }] } };
+    cases[`POST /inventory/receipts (${label})`] = {
+      method: 'post',
+      path: '/inventory/receipts',
+      body: { storeId, items: [{ variantId, quantity: '1', unitCost: '1' }] },
+    };
+    cases[`POST /inventory/adjustments (${label})`] = {
+      method: 'post',
+      path: '/inventory/adjustments',
+      body: { storeId, reason: 'DAMAGED', lines: [{ variantId, quantityChange: '1' }] },
+    };
+    cases[`PUT /inventory/thresholds (${label})`] = { method: 'put', path: '/inventory/thresholds', body: { storeId, variantId, lowStockThreshold: '1' } };
+  }
+  return cases;
 };
 
 /** Endpoints that take another organization's id in the body or query rather than the path. */
@@ -66,6 +92,9 @@ const REFERENCE_CASES: Record<string, (r: Resources) => Call> = {
   'PATCH /products/:id (categoryId)': (r) => ({ method: 'patch', path: `/products/${r.bProductId}`, body: { categoryId: r.categoryId } }),
   'GET /variants/search?storeId': (r) => ({ method: 'get', path: `/variants/search?q=x&storeId=${r.storeId}` }),
   'GET /variants/lookup (A barcode)': () => ({ method: 'get', path: '/variants/lookup?code=XTENANT1' }),
+  'GET /inventory?storeId': (r) => ({ method: 'get', path: `/inventory?storeId=${r.storeId}` }),
+  'GET /inventory/movements?storeId': (r) => ({ method: 'get', path: `/inventory/movements?storeId=${r.storeId}` }),
+  'GET /inventory/receipts?storeId': (r) => ({ method: 'get', path: `/inventory/receipts?storeId=${r.storeId}` }),
 };
 
 let app: INestApplication;
@@ -94,6 +123,8 @@ beforeAll(async () => {
     variants: [{ sku: 'XTENANT1', price: '1000', barcodes: ['XTENANT2'] }],
   });
   const variant = product.body.variants[0];
+  const receipt = await post('/inventory/receipts', { storeId: a.storeId, items: [{ variantId: variant.id, quantity: '5', unitCost: '700' }] });
+  const bProduct = (await http().post('/api/v1/products').set(bearer(b.token)).send({ name: 'Own', variants: [{ price: '1' }] }).expect(201)).body;
   resources = {
     storeId: a.storeId,
     registerId: register.body.id,
@@ -104,7 +135,9 @@ beforeAll(async () => {
     barcodeId: variant.barcodes[0].id,
     categoryId: category.body.id,
     brandId: brand.body.id,
-    bProductId: (await http().post('/api/v1/products').set(bearer(b.token)).send({ name: 'Own', variants: [{ price: '1' }] }).expect(201)).body.id,
+    receiptId: receipt.body.id,
+    bProductId: bProduct.id,
+    bVariantId: bProduct.variants[0].id,
   };
 });
 afterAll(() => app.close());
@@ -122,6 +155,17 @@ describe.each(Object.entries({ ...CASES, ...REFERENCE_CASES }))('%s', (_name, bu
   });
 });
 
+describe('stock writes with another organization’s store or variant', () => {
+  it('return 404 and move nothing', async () => {
+    for (const [name, call] of Object.entries(stockWrites(resources, b.storeId))) {
+      const res = await send(call, b.token);
+      expect([name, res.status, res.body.error?.code]).toEqual([name, 404, 'NOT_FOUND']);
+    }
+    const stock = await http().get(`/api/v1/inventory?storeId=${a.storeId}`).set(bearer(a.token)).expect(200);
+    expect(stock.body.data[0]).toMatchObject({ variantId: resources.variantId, quantity: '5', lowStockThreshold: null });
+  });
+});
+
 describe('lists never include another organization’s records', () => {
   it.each([
     ['/stores', () => resources.storeId],
@@ -133,6 +177,8 @@ describe('lists never include another organization’s records', () => {
     ['/categories', () => resources.categoryId],
     ['/brands', () => resources.brandId],
     ['/variants/search?q=Cola', () => resources.variantId],
+    ['/inventory/movements', () => resources.variantId],
+    ['/inventory/receipts', () => resources.receiptId],
   ])('%s', async (path, idOf) => {
     const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);
     expect(JSON.stringify(res.body)).not.toContain(idOf());

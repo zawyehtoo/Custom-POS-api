@@ -16,7 +16,8 @@ const EXPIRES_IN = 300;
 @Injectable()
 export class UploadsService {
   private readonly s3 = config.S3_BUCKET
-    ? new S3Client({ region: config.AWS_REGION, endpoint: config.S3_ENDPOINT, forcePathStyle: !!config.S3_ENDPOINT })
+    ? // MinIO and most S3-compatible stores ignore the region, but the SDK needs one.
+      new S3Client({ region: config.AWS_REGION ?? 'us-east-1', endpoint: config.S3_ENDPOINT, forcePathStyle: !!config.S3_ENDPOINT })
     : null;
 
   async productImage(input: z.output<typeof productImageUploadSchema>): Promise<UploadDto> {

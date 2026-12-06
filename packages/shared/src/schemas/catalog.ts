@@ -185,6 +185,8 @@ export interface VariantSearchItem {
   unit: string;
   imageUrl: string | null;
   trackInventory: boolean;
+  /** Current cost, for prefilling stock receipts. Null without product.view_cost. */
+  cost: string | null;
   /** Stock in storeId, when given. */
   quantity?: string;
 }

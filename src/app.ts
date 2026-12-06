@@ -36,6 +36,8 @@ import { CatalogService } from './modules/catalog/catalog.service';
 import { ImportService } from './modules/catalog/import.service';
 import { NamesService } from './modules/catalog/names.service';
 import { UploadsService } from './modules/catalog/uploads.service';
+import { InventoryController } from './modules/inventory/inventory.controller';
+import { InventoryService } from './modules/inventory/inventory.service';
 import { UsersService } from './modules/users/users.service';
 
 @Controller('health')
@@ -73,6 +75,7 @@ class HealthController {
     ProductsController,
     VariantsController,
     UploadsController,
+    InventoryController,
     AuditController,
   ],
   providers: [
@@ -92,6 +95,7 @@ class HealthController {
     NamesService,
     ImportService,
     UploadsService,
+    InventoryService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })

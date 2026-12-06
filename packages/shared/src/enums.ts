@@ -38,3 +38,25 @@ export type RecordStatus = (typeof RECORD_STATUSES)[number];
 
 export const MEMBER_STATUSES = ['ACTIVE', 'INACTIVE'] as const;
 export type MemberStatus = (typeof MEMBER_STATUSES)[number];
+
+export const STOCK_MOVEMENT_TYPES = ['OPENING', 'RECEIVE', 'SALE', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] as const;
+export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
+
+export const STOCK_MOVEMENT_LABELS: Record<StockMovementType, string> = {
+  OPENING: 'Opening stock',
+  RECEIVE: 'Received',
+  SALE: 'Sale',
+  ADJUSTMENT_IN: 'Adjustment in',
+  ADJUSTMENT_OUT: 'Adjustment out',
+};
+
+export const ADJUSTMENT_REASONS = ['DAMAGED', 'EXPIRED', 'LOST_THEFT', 'COUNT_CORRECTION', 'OTHER'] as const;
+export type AdjustmentReason = (typeof ADJUSTMENT_REASONS)[number];
+
+export const ADJUSTMENT_REASON_LABELS: Record<AdjustmentReason, string> = {
+  DAMAGED: 'Damaged',
+  EXPIRED: 'Expired',
+  LOST_THEFT: 'Lost or stolen',
+  COUNT_CORRECTION: 'Count correction',
+  OTHER: 'Other',
+};
