@@ -7,38 +7,23 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ThrottlerModule } from '@nestjs/throttler';
 import cookieParser from 'cookie-parser';
 import { config } from './config';
-import { AccessGuard, AccessService, Public, RolesService } from './common/access';
-import { AuditService } from './common/audit.service';
+import { AccessGuard, Public } from './common/access';
+import { CoreModule } from './common/core.module';
 import { runWithContext } from './common/context';
 import { ErrorFilter } from './common/errors';
-import { PrismaService, scopeToTenant, TENANT_PRISMA } from './common/prisma';
-import { AuditController } from './modules/audit/audit.controller';
-import { AuthController, MeController } from './modules/auth/auth.controller';
-import { AuthService } from './modules/auth/auth.service';
-import { MailerService } from './modules/auth/mailer.service';
-import { OrganizationsController } from './modules/organizations/organizations.controller';
-import { OrganizationsService } from './modules/organizations/organizations.service';
-import { RegistersController } from './modules/registers/registers.controller';
-import { RegistersService } from './modules/registers/registers.service';
-import { StoresController } from './modules/stores/stores.controller';
-import { StoresService } from './modules/stores/stores.service';
-import { RolesController } from './modules/roles/roles.controller';
-import { RolesAdminService } from './modules/roles/roles.service';
-import { UsersController } from './modules/users/users.controller';
-import {
-  BrandsController,
-  CategoriesController,
-  ProductsController,
-  UploadsController,
-  VariantsController,
-} from './modules/catalog/catalog.controller';
-import { CatalogService } from './modules/catalog/catalog.service';
-import { ImportService } from './modules/catalog/import.service';
-import { NamesService } from './modules/catalog/names.service';
-import { UploadsService } from './modules/catalog/uploads.service';
-import { InventoryController } from './modules/inventory/inventory.controller';
-import { InventoryService } from './modules/inventory/inventory.service';
-import { UsersService } from './modules/users/users.service';
+import { PrismaService } from './common/prisma';
+import { AuditModule } from './modules/audit/audit.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { OrganizationsModule } from './modules/organizations/organizations.module';
+import { RegistersModule } from './modules/registers/registers.module';
+import { StoresModule } from './modules/stores/stores.module';
+import { RolesModule } from './modules/roles/roles.module';
+import { UsersModule } from './modules/users/users.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
+import { SessionsModule } from './modules/sessions/sessions.module';
+import { SalesModule } from './modules/sales/sales.module';
+import { CustomersModule } from './modules/customers/customers.module';
 
 @Controller('health')
 class HealthController {
@@ -60,44 +45,22 @@ class HealthController {
       signOptions: { expiresIn: config.ACCESS_TOKEN_TTL_SECONDS },
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: config.THROTTLE_LIMIT }]),
+    CoreModule,
+    AuthModule,
+    OrganizationsModule,
+    UsersModule,
+    RolesModule,
+    AuditModule,
+    StoresModule,
+    RegistersModule,
+    CatalogModule,
+    InventoryModule,
+    SessionsModule,
+    SalesModule,
+    CustomersModule,
   ],
-  controllers: [
-    HealthController,
-    AuthController,
-    MeController,
-    OrganizationsController,
-    StoresController,
-    RegistersController,
-    UsersController,
-    RolesController,
-    CategoriesController,
-    BrandsController,
-    ProductsController,
-    VariantsController,
-    UploadsController,
-    InventoryController,
-    AuditController,
-  ],
-  providers: [
-    PrismaService,
-    { provide: TENANT_PRISMA, useFactory: scopeToTenant, inject: [PrismaService] },
-    RolesService,
-    AccessService,
-    AuditService,
-    MailerService,
-    AuthService,
-    OrganizationsService,
-    StoresService,
-    RegistersService,
-    UsersService,
-    RolesAdminService,
-    CatalogService,
-    NamesService,
-    ImportService,
-    UploadsService,
-    InventoryService,
-    { provide: APP_GUARD, useClass: AccessGuard },
-  ],
+  controllers: [HealthController],
+  providers: [{ provide: APP_GUARD, useClass: AccessGuard }],
 })
 export class AppModule {}
 

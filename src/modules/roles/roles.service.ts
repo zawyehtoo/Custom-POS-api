@@ -1,18 +1,17 @@
-import { Inject, Injectable } from '@nestjs/common';
-import type { createRoleSchema, PermissionKey, RoleDto, updateRoleSchema } from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { Injectable } from '@nestjs/common';
+import type { PermissionKey } from '@zawyehtoo/shared';
 import { AccessService, RolesService as RoleLookup, type RoleInfo } from '../../common/access';
 import { AuditService } from '../../common/audit.service';
 import { auth, storeScope } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
-import { PrismaService, TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
+import { toRoleDto, type CreateRoleDto, type RoleDto, type UpdateRoleDto } from './roles.dto';
+import { RolesRepository } from './roles.repository';
 
 /** Custom roles (D16). Default roles are read-only. */
 @Injectable()
 export class RolesAdminService {
   constructor(
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
-    private readonly prisma: PrismaService,
+    private readonly repo: RolesRepository,
     private readonly roles: RoleLookup,
     private readonly access: AccessService,
     private readonly audit: AuditService,
@@ -20,34 +19,24 @@ export class RolesAdminService {
 
   async list(): Promise<RoleDto[]> {
     const [roles, counts] = await Promise.all([this.roles.forOrg(auth().orgId), this.activeUsers()]);
-    return roles.map((r) => this.toDto(r, counts.get(r.id) ?? 0));
+    return roles.map((r) => toRoleDto(r, counts.get(r.id) ?? 0));
   }
 
   async get(id: string): Promise<RoleDto> {
     const role = await this.findOr404(id);
-    return this.toDto(role, (await this.activeUsers(id)).get(id) ?? 0);
+    return toRoleDto(role, (await this.activeUsers(id)).get(id) ?? 0);
   }
 
-  async create(input: z.output<typeof createRoleSchema>): Promise<RoleDto> {
+  async create(input: CreateRoleDto): Promise<RoleDto> {
     this.assertHoldsAll(input.permissions);
     await this.assertNameFree(input.name);
     const { orgId } = auth();
-    const id = await this.db.$transaction(async (tx) => {
-      // Row lock on the organization serializes code numbering.
-      const { roleSequence } = await tx.organization.update({
-        where: { id: orgId },
-        data: { roleSequence: { increment: 1 } },
-        select: { roleSequence: true },
-      });
-      const role = await tx.role.create({
-        data: {
-          organizationId: orgId,
-          code: `RID-${String(roleSequence).padStart(4, '0')}`,
-          name: input.name,
-          description: input.description ?? null,
-          storeScoped: input.storeScoped,
-          permissions: { createMany: { data: input.permissions.map((permissionKey) => ({ permissionKey })) } },
-        },
+    const id = await this.repo.transaction(async (tx) => {
+      const role = await this.repo.create(tx, orgId, {
+        name: input.name,
+        description: input.description ?? null,
+        storeScoped: input.storeScoped,
+        permissions: input.permissions,
       });
       await this.audit.record(tx, {
         action: 'role.created',
@@ -60,24 +49,15 @@ export class RolesAdminService {
     return this.get(id);
   }
 
-  async update(id: string, input: z.output<typeof updateRoleSchema>): Promise<RoleDto> {
+  async update(id: string, input: UpdateRoleDto): Promise<RoleDto> {
     const role = await this.findCustomOr404(id);
     const permissions = input.permissions ?? role.permissions;
     this.assertHoldsAll(permissions);
     if (input.name && input.name.toLowerCase() !== role.name.toLowerCase()) await this.assertNameFree(input.name);
 
-    await this.db.$transaction(async (tx) => {
-      const updated = await tx.role.update({
-        where: { id },
-        data: { name: input.name, description: input.description },
-      });
-      if (input.permissions) {
-        await tx.rolePermission.deleteMany({ where: { roleId: id, permissionKey: { notIn: permissions } } });
-        await tx.rolePermission.createMany({
-          data: permissions.map((permissionKey) => ({ roleId: id, permissionKey })),
-          skipDuplicates: true,
-        });
-      }
+    await this.repo.transaction(async (tx) => {
+      const updated = await this.repo.update(tx, id, { name: input.name, description: input.description });
+      if (input.permissions) await this.repo.replacePermissions(tx, id, permissions);
       await this.audit.record(tx, {
         action: 'role.updated',
         resourceType: 'Role',
@@ -105,8 +85,8 @@ export class RolesAdminService {
         );
       }
     }
-    await this.db.$transaction(async (tx) => {
-      await tx.role.update({ where: { id }, data: { isActive: active } });
+    await this.repo.transaction(async (tx) => {
+      await this.repo.update(tx, id, { isActive: active });
       await this.audit.record(tx, {
         action: active ? 'role.activated' : 'role.deactivated',
         resourceType: 'Role',
@@ -143,39 +123,15 @@ export class RolesAdminService {
 
   /** Friendly duplicate check; the role_name_unique index is the real guard. */
   private async assertNameFree(name: string): Promise<void> {
-    const taken = await this.prisma.role.findFirst({
-      where: {
-        name: { equals: name, mode: 'insensitive' },
-        OR: [{ organizationId: null }, { organizationId: auth().orgId }],
-      },
-      select: { id: true },
-    });
+    const taken = await this.repo.findByName(name, auth().orgId);
     if (taken) throw new AppError('DUPLICATE', 'A role with this name already exists', { field: 'name' });
   }
 
   /** Distinct active employees per role (a role held in two stores counts once). */
   private async activeUsers(roleId?: string): Promise<Map<string, number>> {
-    const rows = await this.db.userRole.groupBy({
-      by: ['roleId', 'userId'],
-      where: { roleId, member: { status: 'ACTIVE' } },
-    });
+    const rows = await this.repo.findActiveHolders(roleId);
     const counts = new Map<string, number>();
     for (const r of rows) counts.set(r.roleId, (counts.get(r.roleId) ?? 0) + 1);
     return counts;
-  }
-
-  private toDto(r: RoleInfo, activeUsers: number): RoleDto {
-    return {
-      id: r.id,
-      key: r.key,
-      code: r.code,
-      name: r.name,
-      description: r.description,
-      storeScoped: r.storeScoped,
-      isActive: r.isActive,
-      isDefault: r.organizationId === null,
-      permissions: r.permissions,
-      activeUsers,
-    };
   }
 }

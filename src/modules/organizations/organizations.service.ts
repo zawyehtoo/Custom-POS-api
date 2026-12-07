@@ -1,41 +1,40 @@
-import { Inject, Injectable } from '@nestjs/common';
-import type {
-  OrganizationDto,
-  PaymentMethod,
-  PaymentMethodSettingDto,
-  SettingsDto,
-  updatePaymentMethodSchema,
-  updateSettingsSchema,
-} from '@zawyehtoo/shared';
+import { Injectable } from '@nestjs/common';
 import { PAYMENT_METHODS } from '@zawyehtoo/shared';
-import type { z } from 'zod';
 import { AuditService } from '../../common/audit.service';
 import { auth } from '../../common/context';
 import { AppError } from '../../common/errors';
-import { PrismaService, TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
+import {
+  toOrganizationDto,
+  toPaymentMethodSettingDto,
+  toSettingsDto,
+  type OrganizationDto,
+  type PaymentMethod,
+  type PaymentMethodSettingDto,
+  type SettingsDto,
+  type UpdatePaymentMethodDto,
+  type UpdateSettingsDto,
+} from './organizations.dto';
+import { OrganizationsRepository } from './organizations.repository';
 
 @Injectable()
 export class OrganizationsService {
   constructor(
-    // Organization is not tenant-owned (it IS the tenant), so it is read by id from the unscoped client.
-    private readonly prisma: PrismaService,
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
+    private readonly orgs: OrganizationsRepository,
     private readonly audit: AuditService,
   ) {}
 
   private org() {
-    return this.prisma.organization.findUniqueOrThrow({ where: { id: auth().orgId } });
+    return this.orgs.findOrThrow(auth().orgId);
   }
 
   async get(): Promise<OrganizationDto> {
-    const o = await this.org();
-    return { id: o.id, name: o.name, slug: o.slug, currency: o.currency, status: o.status, createdAt: o.createdAt.toISOString() };
+    return toOrganizationDto(await this.org());
   }
 
   async rename(name: string): Promise<OrganizationDto> {
     const before = await this.org();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.organization.update({ where: { id: before.id }, data: { name } });
+    await this.orgs.organizationTransaction(async (tx) => {
+      await this.orgs.update(tx, before.id, { name });
       await this.audit.record(tx, {
         action: 'organization.updated',
         resourceType: 'Organization',
@@ -48,19 +47,13 @@ export class OrganizationsService {
   }
 
   async settings(): Promise<SettingsDto> {
-    const o = await this.org();
-    return {
-      currency: o.currency,
-      currencyPrecision: o.currencyPrecision,
-      cashRoundingIncrement: o.cashRoundingIncrement,
-      allowNegativeStock: o.allowNegativeStock,
-    };
+    return toSettingsDto(await this.org());
   }
 
-  async updateSettings(input: z.output<typeof updateSettingsSchema>): Promise<SettingsDto> {
+  async updateSettings(input: UpdateSettingsDto): Promise<SettingsDto> {
     const before = await this.settings();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.organization.update({ where: { id: auth().orgId }, data: input });
+    await this.orgs.organizationTransaction(async (tx) => {
+      await this.orgs.update(tx, auth().orgId, input);
       await this.audit.record(tx, {
         action: 'settings.updated',
         resourceType: 'Organization',
@@ -73,27 +66,24 @@ export class OrganizationsService {
   }
 
   async paymentMethods(): Promise<PaymentMethodSettingDto[]> {
-    const rows = await this.db.paymentMethodSetting.findMany();
+    const rows = await this.orgs.findPaymentMethods();
     // Keep the fixed display order of PAYMENT_METHODS.
     return PAYMENT_METHODS.flatMap((method) => {
       const row = rows.find((r) => r.method === method);
-      return row ? [{ method, enabled: row.enabled, label: row.label }] : [];
+      return row ? [toPaymentMethodSettingDto(method, row)] : [];
     });
   }
 
-  async updatePaymentMethod(
-    method: PaymentMethod,
-    input: z.output<typeof updatePaymentMethodSchema>,
-  ): Promise<PaymentMethodSettingDto> {
+  async updatePaymentMethod(method: PaymentMethod, input: UpdatePaymentMethodDto): Promise<PaymentMethodSettingDto> {
     if (method === 'CASH' && input.enabled === false) {
       throw new AppError('VALIDATION_ERROR', 'Cash cannot be disabled', [
         { path: 'enabled', message: 'Cash cannot be disabled' },
       ]);
     }
-    const where = { organizationId_method: { organizationId: auth().orgId, method } };
-    const before = await this.db.paymentMethodSetting.findUniqueOrThrow({ where });
-    const after = await this.db.$transaction(async (tx) => {
-      const row = await tx.paymentMethodSetting.update({ where, data: input });
+    const { orgId } = auth();
+    const before = await this.orgs.findPaymentMethodOrThrow(orgId, method);
+    const after = await this.orgs.transaction(async (tx) => {
+      const row = await this.orgs.updatePaymentMethod(tx, orgId, method, input);
       await this.audit.record(tx, {
         action: 'payment_method.updated',
         resourceType: 'PaymentMethodSetting',
@@ -103,6 +93,6 @@ export class OrganizationsService {
       });
       return row;
     });
-    return { method, enabled: after.enabled, label: after.label };
+    return toPaymentMethodSettingDto(method, after);
   }
 }

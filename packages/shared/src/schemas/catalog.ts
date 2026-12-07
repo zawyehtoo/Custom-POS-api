@@ -167,12 +167,21 @@ export interface ProductDto {
 
 // ─── POS search and lookup ──────────────────────────────
 
+/** Search by text, browse a category (POS grid), or both. With neither, lists every active item. */
 export const variantSearchQuery = z.object({
-  q: z.string().trim().min(1).max(100),
+  q: blankAsUndefined(z.string().trim().max(100)),
+  categoryId: id.optional(),
   storeId: id.optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
+  limit: z.coerce.number().int().min(1).max(60).default(20),
+  page: z.coerce.number().int().min(1).default(1),
 });
 export const variantLookupQuery = z.object({ code: z.string().trim().min(1).max(40), storeId: id.optional() });
+
+export interface VariantSearchResult {
+  data: VariantSearchItem[];
+  /** More items after this page. */
+  hasMore: boolean;
+}
 
 export interface VariantSearchItem {
   variantId: string;

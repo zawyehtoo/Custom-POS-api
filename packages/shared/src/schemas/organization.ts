@@ -95,4 +95,6 @@ export interface RegisterDto {
   name: string;
   status: RecordStatus;
   createdAt: string;
+  /** Who is using it right now (PRD §9.2 register select). */
+  openSession: { id: string; openedBy: { id: string; name: string }; openedAt: string } | null;
 }

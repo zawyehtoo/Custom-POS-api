@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { parse } from 'csv-parse/sync';
 import {
   barcode,
@@ -11,17 +11,17 @@ import {
   quantity,
   sku,
   text,
-  type ImportCommitResult,
   type ImportError,
   type ImportPreviewProduct,
-  type ImportValidateResult,
 } from '@zawyehtoo/shared';
 import { z } from 'zod';
 import { AuditService } from '../../common/audit.service';
 import { assertCan, auth } from '../../common/context';
-import { AppError, notFound } from '../../common/errors';
-import { TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
-import { generateSku } from './catalog.service';
+import { AppError } from '../../common/errors';
+import { StoresService } from '../stores/stores.service';
+import { generateSku, type ImportCommitResult, type ImportValidateResult } from './catalog.dto';
+import { NamesRepository } from './names.repository';
+import { ProductsRepository } from './products.repository';
 
 const blankAsNull = <T extends z.ZodType>(s: T) =>
   z.preprocess((v) => (v === '' ? undefined : v), s.optional()).transform((v) => v ?? null);
@@ -63,7 +63,9 @@ export const IMPORT_TEMPLATE =
 @Injectable()
 export class ImportService {
   constructor(
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
+    private readonly products: ProductsRepository,
+    private readonly names: NamesRepository,
+    private readonly stores: StoresService,
     private readonly audit: AuditService,
   ) {}
 
@@ -107,17 +109,16 @@ export class ImportService {
       openingStockLines: 0,
     };
 
-    await this.db.$transaction(
+    await this.products.transaction(
       async (tx) => {
         // Categories and brands: reuse by name (any case), create the rest.
         const ids = async (kind: 'category' | 'brand') => {
           const names = unique(groups.map((rows) => first(rows, kind)));
-          const model = tx[kind] as unknown as typeof tx.category;
-          const existing = await model.findMany({ where: { name: { in: names, mode: 'insensitive' } } });
+          const existing = await this.names.findByNames(tx, kind, names);
           const map = new Map(existing.map((e) => [e.name.toLowerCase(), e.id]));
           const missing = names.filter((n) => !map.has(n.toLowerCase()));
           const created = missing.map((name) => ({ id: randomUUID(), name, organizationId: orgId }));
-          if (created.length) await model.createMany({ data: created });
+          if (created.length) await this.names.createMany(tx, kind, created);
           created.forEach((c) => map.set(c.name.toLowerCase(), c.id));
           return { map, created: created.length };
         };
@@ -175,13 +176,7 @@ export class ImportService {
             }
           });
         }
-        await tx.product.createMany({ data: products as never });
-        await tx.productVariant.createMany({ data: variants as never });
-        if (barcodes.length) await tx.productBarcode.createMany({ data: barcodes as never });
-        if (inventory.length) {
-          await tx.inventory.createMany({ data: inventory as never });
-          await tx.stockMovement.createMany({ data: movements as never });
-        }
+        await this.products.createImported(tx, { products, variants, barcodes, inventory, movements });
         result.variantsCreated = variants.length;
         result.openingStockLines = movements.length;
         await this.audit.record(tx, {
@@ -258,12 +253,9 @@ export class ImportService {
 
     // 3. Against what's already in the catalog.
     const [skuHits, codeHits, nameHits] = await Promise.all([
-      seenSku.size ? this.db.productVariant.findMany({ where: { sku: { in: [...seenSku.keys()] } }, select: { sku: true } }) : [],
-      seenCode.size ? this.db.productBarcode.findMany({ where: { code: { in: [...seenCode.keys()] } }, select: { code: true } }) : [],
-      this.db.product.findMany({
-        where: { name: { in: [...products.values()].map((g) => g[0].product_name), mode: 'insensitive' } },
-        select: { name: true },
-      }),
+      seenSku.size ? this.products.findVariantsBySku([...seenSku.keys()]) : [],
+      seenCode.size ? this.products.findBarcodesByCode([...seenCode.keys()]) : [],
+      this.products.findByNames([...products.values()].map((g) => g[0].product_name)),
     ]);
     for (const h of skuHits) errors.push({ row: seenSku.get(h.sku)!, column: 'sku', message: `SKU ${h.sku} already exists` });
     for (const h of codeHits) errors.push({ row: seenCode.get(h.code)!, column: 'barcode', message: `Barcode ${h.code} already exists` });
@@ -274,7 +266,7 @@ export class ImportService {
 
     // 4. Opening stock needs a store the user can adjust stock in.
     if (storeId) {
-      if (!(await this.db.store.findUnique({ where: { id: storeId }, select: { id: true } }))) throw notFound('Store');
+      await this.stores.findOr404(storeId);
       if (rows.some((r) => r.opening_qty)) assertCan('inventory.adjust', storeId);
     }
 

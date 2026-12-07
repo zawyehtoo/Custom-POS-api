@@ -1,15 +1,19 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { id } from '@zawyehtoo/shared';
+import { RequirePermission } from '../../common/access';
+import { ZodPipe } from '../../common/zod.pipe';
 import {
   adminResetPasswordSchema,
   createUserSchema,
-  id,
   listUsersQuery,
   setRolesSchema,
   updateUserSchema,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
-import { RequirePermission } from '../../common/access';
-import { ZodPipe } from '../../common/zod.pipe';
+  type AdminResetPasswordDto,
+  type CreateUserDto,
+  type ListUsersQueryDto,
+  type SetRolesDto,
+  type UpdateUserDto,
+} from './users.dto';
 import { UsersService } from './users.service';
 
 @Controller()
@@ -18,13 +22,13 @@ export class UsersController {
 
   @RequirePermission('user.view')
   @Get('users')
-  list(@Query(new ZodPipe(listUsersQuery)) query: z.output<typeof listUsersQuery>) {
+  list(@Query(new ZodPipe(listUsersQuery)) query: ListUsersQueryDto) {
     return this.users.list(query);
   }
 
   @RequirePermission('user.create')
   @Post('users')
-  create(@Body(new ZodPipe(createUserSchema)) body: z.output<typeof createUserSchema>) {
+  create(@Body(new ZodPipe(createUserSchema)) body: CreateUserDto) {
     return this.users.create(body);
   }
 
@@ -38,7 +42,7 @@ export class UsersController {
   @Patch('users/:id')
   update(
     @Param('id', new ZodPipe(id)) userId: string,
-    @Body(new ZodPipe(updateUserSchema)) body: z.output<typeof updateUserSchema>,
+    @Body(new ZodPipe(updateUserSchema)) body: UpdateUserDto,
   ) {
     return this.users.update(userId, body);
   }
@@ -47,7 +51,7 @@ export class UsersController {
   @Put('users/:id/roles')
   setRoles(
     @Param('id', new ZodPipe(id)) userId: string,
-    @Body(new ZodPipe(setRolesSchema)) body: z.output<typeof setRolesSchema>,
+    @Body(new ZodPipe(setRolesSchema)) body: SetRolesDto,
   ) {
     return this.users.setRoles(userId, body.roles);
   }
@@ -71,7 +75,7 @@ export class UsersController {
   @Post('users/:id/reset-password')
   async resetPassword(
     @Param('id', new ZodPipe(id)) userId: string,
-    @Body(new ZodPipe(adminResetPasswordSchema)) body: z.output<typeof adminResetPasswordSchema>,
+    @Body(new ZodPipe(adminResetPasswordSchema)) body: AdminResetPasswordDto,
   ) {
     await this.users.resetPassword(userId, body.newPassword);
   }

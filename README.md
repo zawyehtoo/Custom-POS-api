@@ -27,6 +27,31 @@ npm test    # integration tests against the retailpos_test database (created if 
 
 Every endpoint that takes an id needs a row in `test/cross-tenant.test.ts`; a coverage test fails otherwise.
 
+## Code layout
+
+Each feature lives in `src/modules/<feature>/`:
+
+| File | Holds |
+| --- | --- |
+| `<feature>.module.ts` | The Nest module: its controllers and providers, and what other modules may use. |
+| `<feature>.controller.ts` | Routes only: permission decorator, `ZodPipe` validation, one call into the service. |
+| `<feature>.service.ts` | Business rules, store-level permission checks, transactions and audit entries. No Prisma calls. |
+| `<feature>.repository.ts` | Every database query, including raw SQL. Extends `TenantRepository` (`src/common/repository.ts`), so `organizationId` is added automatically. |
+| `<feature>.dto.ts` | Request schemas and types (the schemas themselves live in `@zawyehtoo/shared`, so the web uses the same rules), Prisma include shapes, and the row → response mappers. |
+
+Repository writes take the transaction client (`tx`) as their first argument, so a service can put several
+repositories' writes and the audit entry in one transaction:
+
+```ts
+await this.stores.transaction(async (tx) => {
+  const store = await this.stores.create(tx, data);
+  await this.audit.record(tx, { action: 'store.created', /* … */ });
+});
+```
+
+`src/common/core.module.ts` is global and provides the Prisma clients, `AuditService` and the access/role
+lookups to every module. Raw SQL bypasses the tenant extension, so it always passes `organizationId` explicitly.
+
 ## Migrations
 
 Prisma can't express a few constraints (partial unique indexes, composite foreign keys on optional

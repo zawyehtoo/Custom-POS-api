@@ -18,12 +18,17 @@ interface Resources {
   categoryId: string;
   brandId: string;
   receiptId: string;
+  sessionId: string;
+  saleId: string;
+  customerId: string;
+  /** Organization B's own session, for checkout reference cases. */
+  bSessionId: string;
   /** Organization B's own product and variant, for reference cases. */
   bProductId: string;
   bVariantId: string;
 }
 
-type Call = { method: 'get' | 'post' | 'patch' | 'put' | 'delete'; path: string; body?: object };
+type Call = { method: 'get' | 'post' | 'patch' | 'put' | 'delete'; path: string; body?: object; headers?: Record<string, string> };
 
 const CASES: Record<string, (r: Resources) => Call> = {
   'GET /stores/:id': (r) => ({ method: 'get', path: `/stores/${r.storeId}` }),
@@ -48,6 +53,17 @@ const CASES: Record<string, (r: Resources) => Call> = {
   'POST /variants/:id/barcodes': (r) => ({ method: 'post', path: `/variants/${r.variantId}/barcodes`, body: {} }),
   'DELETE /variants/:id/barcodes/:barcodeId': (r) => ({ method: 'delete', path: `/variants/${r.variantId}/barcodes/${r.barcodeId}` }),
   'GET /inventory/receipts/:id': (r) => ({ method: 'get', path: `/inventory/receipts/${r.receiptId}` }),
+  'POST /registers/:id/sessions/open': (r) => ({ method: 'post', path: `/registers/${r.registerId}/sessions/open`, body: { openingCash: '0' } }),
+  'GET /sessions/:id': (r) => ({ method: 'get', path: `/sessions/${r.sessionId}` }),
+  'POST /sessions/:id/cash-movements': (r) => ({
+    method: 'post',
+    path: `/sessions/${r.sessionId}/cash-movements`,
+    body: { type: 'PAID_OUT', amount: '1', reason: 'Hijack' },
+    headers: { 'Idempotency-Key': 'xtenant-cash-1' },
+  }),
+  'POST /sessions/:id/close': (r) => ({ method: 'post', path: `/sessions/${r.sessionId}/close`, body: { countedCash: '0' } }),
+  'POST /sessions/:id/force-close': (r) => ({ method: 'post', path: `/sessions/${r.sessionId}/force-close`, body: { countedCash: '0', note: 'Hijack' } }),
+  'GET /sales/:id': (r) => ({ method: 'get', path: `/sales/${r.saleId}` }),
 };
 
 /** Stock writes, once with A's store and B's variant, once with B's store and A's variant. */
@@ -95,7 +111,21 @@ const REFERENCE_CASES: Record<string, (r: Resources) => Call> = {
   'GET /inventory?storeId': (r) => ({ method: 'get', path: `/inventory?storeId=${r.storeId}` }),
   'GET /inventory/movements?storeId': (r) => ({ method: 'get', path: `/inventory/movements?storeId=${r.storeId}` }),
   'GET /inventory/receipts?storeId': (r) => ({ method: 'get', path: `/inventory/receipts?storeId=${r.storeId}` }),
+  'GET /sessions?storeId': (r) => ({ method: 'get', path: `/sessions?storeId=${r.storeId}` }),
+  'GET /sales?storeId': (r) => ({ method: 'get', path: `/sales?storeId=${r.storeId}` }),
+  'POST /sales (A session)': (r) => ({ method: 'post', path: '/sales', body: sale(r.sessionId, r.bVariantId), headers: { 'Idempotency-Key': 'xtenant-sale-1' } }),
+  'POST /sales (A variant)': (r) => ({ method: 'post', path: '/sales', body: sale(r.bSessionId, r.variantId), headers: { 'Idempotency-Key': 'xtenant-sale-2' } }),
+  'POST /sales (A customer)': (r) => ({
+    method: 'post',
+    path: '/sales',
+    body: { ...sale(r.bSessionId, r.bVariantId), customerId: r.customerId },
+    headers: { 'Idempotency-Key': 'xtenant-sale-3' },
+  }),
 };
+
+function sale(sessionId: string, variantId: string) {
+  return { sessionId, items: [{ variantId, quantity: '1' }], payments: [{ method: 'CASH', amount: '1' }], expectedTotal: '1' };
+}
 
 let app: INestApplication;
 let a: Org;
@@ -124,7 +154,17 @@ beforeAll(async () => {
   });
   const variant = product.body.variants[0];
   const receipt = await post('/inventory/receipts', { storeId: a.storeId, items: [{ variantId: variant.id, quantity: '5', unitCost: '700' }] });
-  const bProduct = (await http().post('/api/v1/products').set(bearer(b.token)).send({ name: 'Own', variants: [{ price: '1' }] }).expect(201)).body;
+  const bProduct = (await http().post('/api/v1/products').set(bearer(b.token)).send({ name: 'Own', variants: [{ price: '1' }], trackInventory: false }).expect(201)).body;
+  const session = await post(`/registers/${register.body.id}/sessions/open`, { openingCash: '1000' });
+  const customer = await post('/customers', { name: 'Ko Aung', phone: '09 7700 11223' });
+  const aSale = await http()
+    .post('/api/v1/sales')
+    .set(bearer(a.token))
+    .set('Idempotency-Key', 'xtenant-a-sale')
+    .send({ ...sale(session.body.id, variant.id), customerId: customer.body.id, expectedTotal: '1000', payments: [{ method: 'CASH', amount: '1000' }] })
+    .expect(201);
+  const bRegister = await http().post('/api/v1/registers').set(bearer(b.token)).send({ storeId: b.storeId, name: 'B till' }).expect(201);
+  const bSession = await http().post(`/api/v1/registers/${bRegister.body.id}/sessions/open`).set(bearer(b.token)).send({ openingCash: '0' }).expect(201);
   resources = {
     storeId: a.storeId,
     registerId: register.body.id,
@@ -136,14 +176,18 @@ beforeAll(async () => {
     categoryId: category.body.id,
     brandId: brand.body.id,
     receiptId: receipt.body.id,
+    sessionId: session.body.id,
+    saleId: aSale.body.id,
+    customerId: customer.body.id,
+    bSessionId: bSession.body.id,
     bProductId: bProduct.id,
     bVariantId: bProduct.variants[0].id,
   };
 });
 afterAll(() => app.close());
 
-const send = ({ method, path, body }: Call, token: string) => {
-  const req = http()[method](`/api/v1${path}`).set(bearer(token));
+const send = ({ method, path, body, headers }: Call, token: string) => {
+  const req = http()[method](`/api/v1${path}`).set(bearer(token)).set(headers ?? {});
   return body ? req.send(body) : req;
 };
 
@@ -162,7 +206,8 @@ describe('stock writes with another organization’s store or variant', () => {
       expect([name, res.status, res.body.error?.code]).toEqual([name, 404, 'NOT_FOUND']);
     }
     const stock = await http().get(`/api/v1/inventory?storeId=${a.storeId}`).set(bearer(a.token)).expect(200);
-    expect(stock.body.data[0]).toMatchObject({ variantId: resources.variantId, quantity: '5', lowStockThreshold: null });
+    // 5 received, 1 sold in A's own sale.
+    expect(stock.body.data[0]).toMatchObject({ variantId: resources.variantId, quantity: '4', lowStockThreshold: null });
   });
 });
 
@@ -179,6 +224,10 @@ describe('lists never include another organization’s records', () => {
     ['/variants/search?q=Cola', () => resources.variantId],
     ['/inventory/movements', () => resources.variantId],
     ['/inventory/receipts', () => resources.receiptId],
+    ['/sessions', () => resources.sessionId],
+    ['/sales', () => resources.saleId],
+    ['/customers', () => resources.customerId],
+    ['/payments/reference-check?reference=x', () => resources.saleId],
   ])('%s', async (path, idOf) => {
     const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);
     expect(JSON.stringify(res.body)).not.toContain(idOf());

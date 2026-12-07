@@ -32,6 +32,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - run: npm run test:pricing # 100% branch coverage (Technical Plan §11.2)
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
 

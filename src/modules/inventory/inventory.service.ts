@@ -1,64 +1,47 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import type {
-  adjustStockSchema,
-  InventoryItemDto,
-  inventoryListQuery,
-  movementsQuery,
-  openingStockSchema,
-  Paginated,
-  PermissionKey,
-  ReceiptDto,
-  receiptsQuery,
-  receiveStockSchema,
-  StockMovementDto,
-  thresholdSchema,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import type { Paginated, PermissionKey } from '@zawyehtoo/shared';
 import { AuditService } from '../../common/audit.service';
 import { assertCan, auth, holdsAnywhere, storeFilter } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
 import { pageArgs, paginated } from '../../common/pagination';
-import { TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
-import { moveStock, type StockContext } from './ledger';
+import type { Db } from '../../common/prisma';
+import {
+  toInventoryItemDto,
+  toMovementDto,
+  toReceiptDto,
+  type AdjustStockDto,
+  type InventoryItemDto,
+  type InventoryListQueryDto,
+  type MovementsQueryDto,
+  type OpeningStockDto,
+  type ReceiptDto,
+  type ReceiptsQueryDto,
+  type ReceiveStockDto,
+  type StockMovementDto,
+  type ThresholdDto,
+} from './inventory.dto';
+import { InventoryRepository } from './inventory.repository';
+import { StockLedger, type StockContext } from './stock-ledger';
 
-type Out<T extends z.ZodType> = z.output<T>;
-
-const variantRef = { select: { id: true, sku: true, name: true, product: { select: { name: true } } } } as const;
-const movementInclude = {
-  store: { select: { id: true, code: true, name: true } },
-  variant: variantRef,
-  actor: { select: { id: true, name: true } },
-  sale: { select: { id: true, number: true } },
-} as const;
-const receiptInclude = {
-  store: { select: { id: true, code: true, name: true } },
-  receivedBy: { select: { id: true, name: true } },
-  items: { include: { variant: variantRef }, orderBy: [{ variant: { product: { name: 'asc' } } }, { id: 'asc' }] },
-} satisfies Prisma.InventoryReceiptInclude;
-
-type MovementRow = Prisma.StockMovementGetPayload<{ include: typeof movementInclude }>;
-type ReceiptRow = Prisma.InventoryReceiptGetPayload<{ include: typeof receiptInclude }>;
-type VariantRefRow = Prisma.ProductVariantGetPayload<typeof variantRef>;
-
-const ref = (v: VariantRefRow) => ({ id: v.id, sku: v.sku, productName: v.product.name, variantName: v.name });
 const showCost = () => holdsAnywhere('product.view_cost');
 
 @Injectable()
 export class InventoryService {
   constructor(
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
+    private readonly inventory: InventoryRepository,
+    private readonly ledger: StockLedger,
     private readonly audit: AuditService,
   ) {}
 
   // ─── Writes ───────────────────────────────────────────
 
-  async opening(input: Out<typeof openingStockSchema>): Promise<{ movements: StockMovementDto[] }> {
+  async opening(input: OpeningStockDto): Promise<{ movements: StockMovementDto[] }> {
     const storeId = await this.writableStore(input.storeId, 'inventory.adjust');
     const variants = await this.trackedVariants(input.lines.map((l) => l.variantId), 'lines');
-    const ids = await this.db.$transaction(async (tx) => {
-      const ids = await moveStock(
-        tx as never,
+    const ids = await this.inventory.transaction(async (tx) => {
+      const ids = await this.ledger.move(
+        tx,
         await this.stockContext(tx, storeId),
         input.lines.map((l) => {
           const v = variants.get(l.variantId)!;
@@ -77,13 +60,14 @@ export class InventoryService {
     return { movements: await this.movementsById(ids) };
   }
 
-  async receive(input: Out<typeof receiveStockSchema>): Promise<ReceiptDto> {
+  async receive(input: ReceiveStockDto): Promise<ReceiptDto> {
     const storeId = await this.writableStore(input.storeId, 'inventory.receive');
     const variants = await this.trackedVariants(input.items.map((l) => l.variantId), 'items');
     const { orgId, userId } = auth();
-    const receiptId = await this.db.$transaction(async (tx) => {
-      const receipt = await tx.inventoryReceipt.create({
-        data: {
+    const receiptId = await this.inventory.transaction(async (tx) => {
+      const receipt = await this.inventory.createReceipt(
+        tx,
+        {
           organizationId: orgId,
           storeId,
           supplierName: input.supplierName ?? null,
@@ -91,12 +75,10 @@ export class InventoryService {
           note: input.note ?? null,
           receivedById: userId,
         },
-      });
-      await tx.inventoryReceiptItem.createMany({
-        data: input.items.map((i) => ({ organizationId: orgId, receiptId: receipt.id, variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost })),
-      });
-      await moveStock(
-        tx as never,
+        input.items.map((i) => ({ organizationId: orgId, variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost })),
+      );
+      await this.ledger.move(
+        tx,
         await this.stockContext(tx, storeId),
         input.items.map((i) => ({
           variantId: i.variantId,
@@ -110,7 +92,7 @@ export class InventoryService {
       // PRD §5.6: the variant's cost becomes the last received unit cost.
       for (const i of input.items) {
         if (!variants.get(i.variantId)!.cost.equals(i.unitCost)) {
-          await tx.productVariant.update({ where: { id: i.variantId }, data: { cost: i.unitCost } });
+          await this.inventory.updateVariantCost(tx, i.variantId, i.unitCost);
         }
       }
       await this.audit.record(tx, {
@@ -125,12 +107,12 @@ export class InventoryService {
     return this.receipt(receiptId);
   }
 
-  async adjust(input: Out<typeof adjustStockSchema>): Promise<{ movements: StockMovementDto[] }> {
+  async adjust(input: AdjustStockDto): Promise<{ movements: StockMovementDto[] }> {
     const storeId = await this.writableStore(input.storeId, 'inventory.adjust');
     const variants = await this.trackedVariants(input.lines.map((l) => l.variantId), 'lines');
-    const ids = await this.db.$transaction(async (tx) => {
-      const ids = await moveStock(
-        tx as never,
+    const ids = await this.inventory.transaction(async (tx) => {
+      const ids = await this.ledger.move(
+        tx,
         await this.stockContext(tx, storeId),
         input.lines.map((l) => {
           const v = variants.get(l.variantId)!;
@@ -158,17 +140,13 @@ export class InventoryService {
     return { movements: await this.movementsById(ids) };
   }
 
-  async setThreshold(input: Out<typeof thresholdSchema>): Promise<{ lowStockThreshold: string | null }> {
+  async setThreshold(input: ThresholdDto): Promise<{ lowStockThreshold: string | null }> {
     const storeId = await this.writableStore(input.storeId, 'inventory.adjust');
     await this.trackedVariants([input.variantId], 'variantId');
     const { orgId } = auth();
-    return this.db.$transaction(async (tx) => {
-      const before = await tx.inventory.findUnique({ where: { storeId_variantId: { storeId, variantId: input.variantId } } });
-      const row = await tx.inventory.upsert({
-        where: { storeId_variantId: { storeId, variantId: input.variantId } },
-        create: { organizationId: orgId, storeId, variantId: input.variantId, lowStockThreshold: input.lowStockThreshold },
-        update: { lowStockThreshold: input.lowStockThreshold },
-      });
+    return this.inventory.transaction(async (tx) => {
+      const before = await this.inventory.findInventory(tx, storeId, input.variantId);
+      const row = await this.inventory.upsertThreshold(tx, orgId, storeId, input.variantId, input.lowStockThreshold);
       await this.audit.record(tx, {
         action: 'inventory.threshold_set',
         resourceType: 'ProductVariant',
@@ -184,62 +162,18 @@ export class InventoryService {
   // ─── Reads ────────────────────────────────────────────
 
   /** Every tracked variant in the store, including ones that never had stock (quantity 0). */
-  async list(q: Out<typeof inventoryListQuery>): Promise<Paginated<InventoryItemDto>> {
+  async list(q: InventoryListQueryDto): Promise<Paginated<InventoryItemDto>> {
     await this.readableStore(q.storeId);
-    const { orgId } = auth();
-    const term = q.search ? `%${q.search.replace(/[\\%_]/g, '\\$&')}%` : null;
-    const rows = await this.db.$queryRaw<
-      {
-        variantId: string;
-        productId: string;
-        sku: string;
-        productName: string;
-        variantName: string | null;
-        unit: string;
-        cost: Prisma.Decimal;
-        quantity: Prisma.Decimal;
-        lowStockThreshold: Prisma.Decimal | null;
-        total: bigint;
-      }[]
-    >`
-      SELECT v.id AS "variantId", p.id AS "productId", v.sku, p.name AS "productName", v.name AS "variantName", p.unit, v.cost,
-             COALESCE(i.quantity, 0) AS quantity, i."lowStockThreshold", count(*) OVER () AS total
-      FROM "ProductVariant" v
-      JOIN "Product" p ON p.id = v."productId" AND p."organizationId" = v."organizationId"
-      LEFT JOIN "Inventory" i ON i."variantId" = v.id AND i."storeId" = ${q.storeId}::uuid AND i."organizationId" = v."organizationId"
-      WHERE v."organizationId" = ${orgId}::uuid
-        AND p."trackInventory"
-        AND ((v.status = 'ACTIVE' AND p.status = 'ACTIVE') OR COALESCE(i.quantity, 0) <> 0)
-        ${
-          term
-            ? Prisma.sql`AND (p.name ILIKE ${term} OR v.name ILIKE ${term} OR v.sku LIKE ${q.search!.toUpperCase().replace(/[\\%_]/g, '\\$&') + '%'}
-                 OR EXISTS (SELECT 1 FROM "ProductBarcode" b WHERE b."variantId" = v.id AND b."organizationId" = v."organizationId" AND b.code = ${q.search}))`
-            : Prisma.empty
-        }
-        ${q.lowStock ? Prisma.sql`AND i."lowStockThreshold" IS NOT NULL AND i.quantity <= i."lowStockThreshold"` : Prisma.empty}
-      ORDER BY p.name, v."createdAt", v.id
-      LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
+    const rows = await this.inventory.listInventory(auth().orgId, q);
     const cost = showCost();
     return paginated(
-      rows.map((r) => ({
-        variantId: r.variantId,
-        productId: r.productId,
-        sku: r.sku,
-        productName: r.productName,
-        variantName: r.variantName,
-        unit: r.unit,
-        quantity: r.quantity.toString(),
-        lowStockThreshold: r.lowStockThreshold?.toString() ?? null,
-        status: r.quantity.lte(0) ? 'OUT' : r.lowStockThreshold && r.quantity.lte(r.lowStockThreshold) ? 'LOW' : 'OK',
-        cost: cost ? r.cost.toString() : null,
-        value: cost ? r.quantity.mul(r.cost).toFixed(2) : null,
-      })),
+      rows.map((r) => toInventoryItemDto(r, cost)),
       Number(rows[0]?.total ?? 0),
       q,
     );
   }
 
-  async movements(q: Out<typeof movementsQuery>): Promise<Paginated<StockMovementDto>> {
+  async movements(q: MovementsQueryDto): Promise<Paginated<StockMovementDto>> {
     if (q.storeId) await this.readableStore(q.storeId);
     const where: Prisma.StockMovementWhereInput = {
       storeId: q.storeId ?? storeFilter('inventory.view'),
@@ -247,41 +181,37 @@ export class InventoryService {
       type: q.type,
       createdAt: { gte: q.from, lt: q.to },
     };
-    const [rows, total] = await Promise.all([
-      this.db.stockMovement.findMany({ where, include: movementInclude, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], ...pageArgs(q) }),
-      this.db.stockMovement.count({ where }),
-    ]);
-    return paginated(rows.map((m) => this.movementDto(m)), total, q);
+    const [rows, total] = await this.inventory.findMovementsPage(where, pageArgs(q));
+    const cost = showCost();
+    return paginated(rows.map((m) => toMovementDto(m, cost)), total, q);
   }
 
-  async receipts(q: Out<typeof receiptsQuery>): Promise<Paginated<ReceiptDto>> {
+  async receipts(q: ReceiptsQueryDto): Promise<Paginated<ReceiptDto>> {
     if (q.storeId) await this.readableStore(q.storeId);
     const where: Prisma.InventoryReceiptWhereInput = { storeId: q.storeId ?? storeFilter('inventory.view') };
-    const [rows, total] = await Promise.all([
-      this.db.inventoryReceipt.findMany({ where, include: receiptInclude, orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }], ...pageArgs(q) }),
-      this.db.inventoryReceipt.count({ where }),
-    ]);
-    return paginated(rows.map((r) => this.receiptDto(r, false)), total, q);
+    const [rows, total] = await this.inventory.findReceiptsPage(where, pageArgs(q));
+    const cost = showCost();
+    return paginated(rows.map((r) => toReceiptDto(r, false, cost)), total, q);
   }
 
   async receipt(id: string): Promise<ReceiptDto> {
-    const row = await this.db.inventoryReceipt.findUnique({ where: { id }, include: receiptInclude });
+    const row = await this.inventory.findReceipt(id);
     if (!row) throw notFound('Receipt');
     assertCan('inventory.view', row.storeId);
-    return this.receiptDto(row, true);
+    return toReceiptDto(row, true, showCost());
   }
 
   // ─── Helpers ──────────────────────────────────────────
 
-  private async stockContext(tx: { organization: TenantPrisma['organization'] }, storeId: string): Promise<StockContext> {
+  private async stockContext(tx: Db, storeId: string): Promise<StockContext> {
     const { orgId, userId } = auth();
-    const org = await tx.organization.findUniqueOrThrow({ where: { id: orgId }, select: { allowNegativeStock: true } });
-    return { orgId, storeId, actorId: userId, allowNegative: org.allowNegativeStock };
+    const allowNegative = await this.inventory.allowsNegativeStock(tx, orgId);
+    return { orgId, storeId, actorId: userId, allowNegative };
   }
 
   /** 404 for another business's store, then the store-scoped permission. Archived stores take no stock. */
   private async writableStore(storeId: string, permission: PermissionKey): Promise<string> {
-    const store = await this.db.store.findUnique({ where: { id: storeId }, select: { id: true, status: true } });
+    const store = await this.inventory.findStore(storeId);
     if (!store) throw notFound('Store');
     assertCan(permission, store.id);
     if (store.status !== 'ACTIVE') {
@@ -291,16 +221,13 @@ export class InventoryService {
   }
 
   private async readableStore(storeId: string) {
-    if (!(await this.db.store.findUnique({ where: { id: storeId }, select: { id: true } }))) throw notFound('Store');
+    if (!(await this.inventory.findStore(storeId))) throw notFound('Store');
     assertCan('inventory.view', storeId);
   }
 
   /** Variants of this business whose product tracks stock, keyed by id. Errors point at the request line. */
   private async trackedVariants(ids: string[], field: 'lines' | 'items' | 'variantId') {
-    const rows = await this.db.productVariant.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, sku: true, name: true, cost: true, product: { select: { name: true, trackInventory: true } } },
-    });
+    const rows = await this.inventory.findVariants(ids);
     const byId = new Map(rows.map((v) => [v.id, v]));
     const path = (i: number) => (field === 'variantId' ? 'variantId' : `${field}.${i}.variantId`);
     // Another business's variant is a 404, like any other id (BR-020).
@@ -317,53 +244,9 @@ export class InventoryService {
   }
 
   private async movementsById(ids: string[]): Promise<StockMovementDto[]> {
-    const rows = await this.db.stockMovement.findMany({ where: { id: { in: ids } }, include: movementInclude });
+    const rows = await this.inventory.findMovements(ids);
     const byId = new Map(rows.map((m) => [m.id, m]));
-    return ids.map((id) => this.movementDto(byId.get(id)!));
-  }
-
-  private movementDto(m: MovementRow): StockMovementDto {
-    return {
-      id: m.id,
-      createdAt: m.createdAt.toISOString(),
-      type: m.type,
-      store: m.store,
-      variant: ref(m.variant),
-      quantity: m.quantity.toString(),
-      balanceAfter: m.balanceAfter.toString(),
-      unitCost: showCost() ? (m.unitCost?.toString() ?? null) : null,
-      reason: m.reason,
-      note: m.note,
-      reference: m.sale
-        ? { type: 'SALE', id: m.sale.id, number: m.sale.number }
-        : m.receiptId
-          ? { type: 'RECEIPT', id: m.receiptId }
-          : null,
-      actor: m.actor,
-    };
-  }
-
-  private receiptDto(r: ReceiptRow, withItems: boolean): ReceiptDto {
     const cost = showCost();
-    const total = r.items.reduce((sum, i) => sum.add(i.quantity.mul(i.unitCost)), new Prisma.Decimal(0));
-    return {
-      id: r.id,
-      store: r.store,
-      supplierName: r.supplierName,
-      reference: r.reference,
-      note: r.note,
-      receivedAt: r.receivedAt.toISOString(),
-      receivedBy: r.receivedBy,
-      itemCount: r.items.length,
-      total: cost ? total.toFixed(2) : null,
-      ...(withItems && {
-        items: r.items.map((i) => ({
-          variant: ref(i.variant),
-          quantity: i.quantity.toString(),
-          unitCost: cost ? i.unitCost.toString() : null,
-          lineTotal: cost ? i.quantity.mul(i.unitCost).toFixed(2) : null,
-        })),
-      }),
-    };
+    return ids.map((id) => toMovementDto(byId.get(id)!, cost));
   }
 }

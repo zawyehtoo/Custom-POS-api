@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
+import type { ITXClientDenyList } from '@prisma/client/runtime/library';
 import { context } from './context';
 
 /**
@@ -84,3 +85,6 @@ export function scopeToTenant(client: PrismaClient) {
 
 export type TenantPrisma = ReturnType<typeof scopeToTenant>;
 export const TENANT_PRISMA = Symbol('TENANT_PRISMA');
+
+/** A tenant transaction client, or the tenant client itself: what repository methods accept. */
+export type Db = Omit<TenantPrisma, ITXClientDenyList>;

@@ -1,8 +1,15 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { createStoreSchema, id, listStoresQuery, updateStoreSchema } from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { id } from '@zawyehtoo/shared';
 import { RequirePermission } from '../../common/access';
 import { ZodPipe } from '../../common/zod.pipe';
+import {
+  createStoreSchema,
+  listStoresQuery,
+  updateStoreSchema,
+  type CreateStoreDto,
+  type ListStoresQueryDto,
+  type UpdateStoreDto,
+} from './stores.dto';
 import { StoresService } from './stores.service';
 
 @Controller('stores')
@@ -11,13 +18,13 @@ export class StoresController {
 
   @RequirePermission('store.view')
   @Get()
-  list(@Query(new ZodPipe(listStoresQuery)) query: z.output<typeof listStoresQuery>) {
+  list(@Query(new ZodPipe(listStoresQuery)) query: ListStoresQueryDto) {
     return this.stores.list(query);
   }
 
   @RequirePermission('store.create')
   @Post()
-  create(@Body(new ZodPipe(createStoreSchema)) body: z.output<typeof createStoreSchema>) {
+  create(@Body(new ZodPipe(createStoreSchema)) body: CreateStoreDto) {
     return this.stores.create(body);
   }
 
@@ -29,10 +36,7 @@ export class StoresController {
 
   @RequirePermission('store.update')
   @Patch(':id')
-  update(
-    @Param('id', new ZodPipe(id)) storeId: string,
-    @Body(new ZodPipe(updateStoreSchema)) body: z.output<typeof updateStoreSchema>,
-  ) {
+  update(@Param('id', new ZodPipe(id)) storeId: string, @Body(new ZodPipe(updateStoreSchema)) body: UpdateStoreDto) {
     return this.stores.update(storeId, body);
   }
 }

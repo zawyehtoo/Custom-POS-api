@@ -1,21 +1,27 @@
 import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
+import { config } from '../../config';
+import { AllowPendingPasswordChange, Public } from '../../common/access';
+import { auth } from '../../common/context';
+import { ZodPipe } from '../../common/zod.pipe';
 import {
   changePasswordSchema,
   loginSchema,
   passwordResetConfirmSchema,
   passwordResetRequestSchema,
   registerSchema,
+  toAuthResponse,
   type AuthResponse,
+  type ChangePasswordDto,
+  type LoginDto,
   type Me,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
-import { config } from '../../config';
-import { AllowPendingPasswordChange, Public } from '../../common/access';
-import { auth } from '../../common/context';
-import { ZodPipe } from '../../common/zod.pipe';
-import { AuthService, type Session } from './auth.service';
+  type PasswordResetConfirmDto,
+  type PasswordResetRequestDto,
+  type RegisterDto,
+  type Session,
+} from './auth.dto';
+import { AuthService } from './auth.service';
 
 const REFRESH_COOKIE = 'rp_refresh';
 const COOKIE_PATH = '/api/v1/auth';
@@ -40,12 +46,12 @@ export class AuthController {
   @UseGuards(ThrottlerGuard)
   @Post('register')
   async register(
-    @Body(new ZodPipe(registerSchema)) body: z.output<typeof registerSchema>,
+    @Body(new ZodPipe(registerSchema)) body: RegisterDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponse> {
     const result = await this.auth.register(body);
     setRefreshCookie(res, result.session);
-    return this.auth.toResponse(result);
+    return toAuthResponse(result);
   }
 
   @Public()
@@ -53,12 +59,12 @@ export class AuthController {
   @HttpCode(200)
   @Post('login')
   async login(
-    @Body(new ZodPipe(loginSchema)) body: z.output<typeof loginSchema>,
+    @Body(new ZodPipe(loginSchema)) body: LoginDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponse> {
     const result = await this.auth.login(body.identifier, body.password);
     setRefreshCookie(res, result.session);
-    return this.auth.toResponse(result);
+    return toAuthResponse(result);
   }
 
   @Public()
@@ -83,7 +89,7 @@ export class AuthController {
   @HttpCode(204)
   @Post('password-reset/request')
   async requestReset(
-    @Body(new ZodPipe(passwordResetRequestSchema)) body: z.output<typeof passwordResetRequestSchema>,
+    @Body(new ZodPipe(passwordResetRequestSchema)) body: PasswordResetRequestDto,
   ) {
     await this.auth.requestPasswordReset(body.email);
   }
@@ -93,7 +99,7 @@ export class AuthController {
   @HttpCode(204)
   @Post('password-reset/confirm')
   async confirmReset(
-    @Body(new ZodPipe(passwordResetConfirmSchema)) body: z.output<typeof passwordResetConfirmSchema>,
+    @Body(new ZodPipe(passwordResetConfirmSchema)) body: PasswordResetConfirmDto,
   ) {
     await this.auth.confirmPasswordReset(body.token, body.newPassword);
   }
@@ -102,7 +108,7 @@ export class AuthController {
   @HttpCode(204)
   @Post('change-password')
   async changePassword(
-    @Body(new ZodPipe(changePasswordSchema)) body: z.output<typeof changePasswordSchema>,
+    @Body(new ZodPipe(changePasswordSchema)) body: ChangePasswordDto,
     @Req() req: Request,
   ) {
     await this.auth.changePassword(body.currentPassword, body.newPassword, refreshCookie(req));

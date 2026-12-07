@@ -137,7 +137,7 @@ describe('adjustments', () => {
     expect((await adjust(org.token, org.storeId, v, '+2').expect(201)).body.movements[0]).toMatchObject({ type: 'ADJUSTMENT_IN', balanceAfter: '9' });
 
     const tooMany = await adjust(org.token, org.storeId, v, '-10').expect(409);
-    expect(tooMany.body.error).toMatchObject({ code: 'INSUFFICIENT_STOCK', details: { variantId: v, available: '9' } });
+    expect(tooMany.body.error).toMatchObject({ code: 'INSUFFICIENT_STOCK', details: [{ variantId: v, requested: '10', available: '9' }] });
     expect((await stock(org, v)).quantity).toBe('9');
   });
 

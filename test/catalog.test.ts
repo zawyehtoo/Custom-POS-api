@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { ProductDto } from '@zawyehtoo/shared';
 import { PrismaService } from '../src/common/prisma';
-import { ean13CheckDigit } from '../src/modules/catalog/catalog.service';
+import { ean13CheckDigit } from '../src/modules/catalog/catalog.dto';
 import { bearer, createStore, createUser, http, loginStaff, R, registerOrg, startApp, type Org } from './helpers';
 
 let app: INestApplication;
@@ -178,6 +178,21 @@ describe('POS search and lookup', () => {
     // Another store of the same business: stock not visible to this cashier.
     const store2 = await createStore(org.token);
     expect((await get(cashier, `/variants/search?q=mil&storeId=${store2}`).expect(403)).body.error.code).toBe('STORE_ACCESS_DENIED');
+  });
+
+  it('browses by category without a search term, a page at a time', async () => {
+    const org = await registerOrg();
+    const drinks = (await post(org.token, '/categories', { name: 'Drinks' }).expect(201)).body.id;
+    for (const name of ['Cola', 'Lime soda', 'Water']) await createProduct(org.token, { name, categoryId: drinks, variants: [{ price: '1000' }] });
+    await createProduct(org.token, { name: 'Rice', variants: [{ price: '3500' }] });
+    const names = (r: { body: { data: { productName: string }[] } }) => r.body.data.map((i) => i.productName);
+
+    const page1 = await get(org.token, `/variants/search?categoryId=${drinks}&limit=2`).expect(200);
+    expect([names(page1), page1.body.hasMore]).toEqual([['Cola', 'Lime soda'], true]);
+    const page2 = await get(org.token, `/variants/search?categoryId=${drinks}&limit=2&page=2`).expect(200);
+    expect([names(page2), page2.body.hasMore]).toEqual([['Water'], false]);
+    expect(names(await get(org.token, `/variants/search?categoryId=${drinks}&q=so`).expect(200))).toEqual(['Lime soda']);
+    expect(names(await get(org.token, '/variants/search').expect(200))).toEqual(['Cola', 'Lime soda', 'Rice', 'Water']);
   });
 });
 

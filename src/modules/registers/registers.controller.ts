@@ -1,13 +1,15 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import {
-  createRegisterSchema,
-  id,
-  listRegistersQuery,
-  updateRegisterSchema,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { id } from '@zawyehtoo/shared';
 import { RequirePermission } from '../../common/access';
 import { ZodPipe } from '../../common/zod.pipe';
+import {
+  createRegisterSchema,
+  listRegistersQuery,
+  updateRegisterSchema,
+  type CreateRegisterDto,
+  type ListRegistersQueryDto,
+  type UpdateRegisterDto,
+} from './registers.dto';
 import { RegistersService } from './registers.service';
 
 @Controller('registers')
@@ -16,22 +18,19 @@ export class RegistersController {
 
   @RequirePermission('store.view')
   @Get()
-  list(@Query(new ZodPipe(listRegistersQuery)) query: z.output<typeof listRegistersQuery>) {
+  list(@Query(new ZodPipe(listRegistersQuery)) query: ListRegistersQueryDto) {
     return this.registers.list(query);
   }
 
   @RequirePermission('register.manage')
   @Post()
-  create(@Body(new ZodPipe(createRegisterSchema)) body: z.output<typeof createRegisterSchema>) {
+  create(@Body(new ZodPipe(createRegisterSchema)) body: CreateRegisterDto) {
     return this.registers.create(body);
   }
 
   @RequirePermission('register.manage')
   @Patch(':id')
-  update(
-    @Param('id', new ZodPipe(id)) registerId: string,
-    @Body(new ZodPipe(updateRegisterSchema)) body: z.output<typeof updateRegisterSchema>,
-  ) {
+  update(@Param('id', new ZodPipe(id)) registerId: string, @Body(new ZodPipe(updateRegisterSchema)) body: UpdateRegisterDto) {
     return this.registers.update(registerId, body);
   }
 }

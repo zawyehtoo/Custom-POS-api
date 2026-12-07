@@ -1,14 +1,16 @@
 import { Body, Controller, Get, Param, Patch } from '@nestjs/common';
+import { RequirePermission } from '../../common/access';
+import { ZodPipe } from '../../common/zod.pipe';
 import {
   paymentMethodParam,
   updateOrganizationSchema,
   updatePaymentMethodSchema,
   updateSettingsSchema,
   type PaymentMethod,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
-import { RequirePermission } from '../../common/access';
-import { ZodPipe } from '../../common/zod.pipe';
+  type UpdateOrganizationDto,
+  type UpdatePaymentMethodDto,
+  type UpdateSettingsDto,
+} from './organizations.dto';
 import { OrganizationsService } from './organizations.service';
 
 @Controller()
@@ -23,7 +25,7 @@ export class OrganizationsController {
 
   @RequirePermission('organization.update')
   @Patch('organizations/me')
-  update(@Body(new ZodPipe(updateOrganizationSchema)) body: z.output<typeof updateOrganizationSchema>) {
+  update(@Body(new ZodPipe(updateOrganizationSchema)) body: UpdateOrganizationDto) {
     return this.orgs.rename(body.name);
   }
 
@@ -35,7 +37,7 @@ export class OrganizationsController {
 
   @RequirePermission('settings.update')
   @Patch('settings')
-  updateSettings(@Body(new ZodPipe(updateSettingsSchema)) body: z.output<typeof updateSettingsSchema>) {
+  updateSettings(@Body(new ZodPipe(updateSettingsSchema)) body: UpdateSettingsDto) {
     return this.orgs.updateSettings(body);
   }
 
@@ -48,7 +50,7 @@ export class OrganizationsController {
   @Patch('payment-methods/:method')
   updatePaymentMethod(
     @Param('method', new ZodPipe(paymentMethodParam)) method: PaymentMethod,
-    @Body(new ZodPipe(updatePaymentMethodSchema)) body: z.output<typeof updatePaymentMethodSchema>,
+    @Body(new ZodPipe(updatePaymentMethodSchema)) body: UpdatePaymentMethodDto,
   ) {
     return this.orgs.updatePaymentMethod(method, body);
   }

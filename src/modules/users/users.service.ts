@@ -1,45 +1,35 @@
-import { Inject, Injectable } from '@nestjs/common';
-import type { OrganizationMember, Prisma, Role, Store, User, UserRole } from '@prisma/client';
-import {
-  ROLES_GRANTABLE_BY_STORE_MANAGERS,
-  type createUserSchema,
-  type listUsersQuery,
-  type Paginated,
-  type PermissionKey,
-  type RoleAssignmentInput,
-  type RoleKey,
-  type updateUserSchema,
-  type UserDto,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { ROLES_GRANTABLE_BY_STORE_MANAGERS, type Paginated, type PermissionKey, type RoleKey } from '@zawyehtoo/shared';
 import { AccessService, RolesService } from '../../common/access';
 import { AuditService } from '../../common/audit.service';
 import { auth, can, holdsAnywhere, storeScope } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
 import { pageArgs, paginated } from '../../common/pagination';
 import { hashPassword } from '../../common/passwords';
-import { PrismaService, TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
 import { AuthService } from '../auth/auth.service';
 import { StoresService } from '../stores/stores.service';
-
-type Assigned = UserRole & { store: Store | null; role: Role };
-type Member = OrganizationMember & { user: User; roles: Assigned[] };
-const include = { user: true, roles: { include: { store: true, role: true } } } as const;
+import {
+  toUserDto,
+  type Assigned,
+  type Assignment,
+  type CreateUserDto,
+  type ListUsersQueryDto,
+  type Member,
+  type RoleAssignmentInput,
+  type UpdateUserDto,
+  type UserDto,
+} from './users.dto';
+import { UsersRepository } from './users.repository';
 
 /** Default role key, or null for a custom role (never grantable by Store Managers). */
 const grantableByStoreManagers = (key: string | null) =>
   key !== null && ROLES_GRANTABLE_BY_STORE_MANAGERS.includes(key as RoleKey);
 
-interface Assignment {
-  roleId: string;
-  storeId: string | null;
-}
-
 @Injectable()
 export class UsersService {
   constructor(
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
-    private readonly prisma: PrismaService,
+    private readonly users: UsersRepository,
     private readonly roles: RolesService,
     private readonly access: AccessService,
     private readonly authService: AuthService,
@@ -49,7 +39,7 @@ export class UsersService {
 
   // ─── Reads ────────────────────────────────────────────
 
-  async list(query: z.output<typeof listUsersQuery>): Promise<Paginated<UserDto>> {
+  async list(query: ListUsersQueryDto): Promise<Paginated<UserDto>> {
     const scope = storeScope('user.view');
     const search = query.search ?? undefined;
     const contains = { contains: search, mode: 'insensitive' as const };
@@ -67,47 +57,31 @@ export class UsersService {
           : {},
       ],
     };
-    const [rows, total] = await Promise.all([
-      this.db.organizationMember.findMany({
-        where,
-        include,
-        orderBy: { user: { name: 'asc' } },
-        ...pageArgs(query),
-      }),
-      this.db.organizationMember.count({ where }),
-    ]);
-    return paginated(rows.map((m) => this.toDto(m)), total, query);
+    const [rows, total] = await this.users.findPage(where, pageArgs(query));
+    return paginated(rows.map(toUserDto), total, query);
   }
 
   async get(userId: string): Promise<UserDto> {
-    return this.toDto(await this.findOr404(userId));
+    return toUserDto(await this.findOr404(userId));
   }
 
   // ─── Writes ───────────────────────────────────────────
 
-  async create(input: z.output<typeof createUserSchema>): Promise<UserDto> {
+  async create(input: CreateUserDto): Promise<UserDto> {
     const { orgId } = auth();
-    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: orgId } });
+    const org = await this.users.findOrganizationOrThrow(orgId);
     const assignments = await this.validateAssignments(input.roles);
     const username = input.usernameSuffix ? `${org.slug}.${input.usernameSuffix}` : null;
     await this.assertUnique({ email: input.email, phone: input.phone, username });
     const passwordHash = await hashPassword(input.password);
 
-    const userId = await this.db.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          name: input.name,
-          email: input.email ?? null,
-          phone: input.phone ?? null,
-          username,
-          passwordHash,
-          mustChangePassword: true,
-        },
-      });
-      await tx.organizationMember.create({ data: { organizationId: orgId, userId: user.id } });
-      await tx.userRole.createMany({
-        data: assignments.map((a) => ({ organizationId: orgId, userId: user.id, ...a })),
-      });
+    const userId = await this.users.transaction(async (tx) => {
+      const user = await this.users.create(
+        tx,
+        orgId,
+        { name: input.name, email: input.email ?? null, phone: input.phone ?? null, username, passwordHash, mustChangePassword: true },
+        assignments,
+      );
       await this.audit.record(tx, {
         action: 'user.created',
         resourceType: 'User',
@@ -119,13 +93,13 @@ export class UsersService {
     return this.get(userId);
   }
 
-  async update(userId: string, input: z.output<typeof updateUserSchema>): Promise<UserDto> {
+  async update(userId: string, input: UpdateUserDto): Promise<UserDto> {
     const target = await this.findOr404(userId);
     await this.assertCanManage(target, 'user.update');
     await this.assertUnique({ email: input.email, phone: input.phone }, userId);
     const before = { name: target.user.name, email: target.user.email, phone: target.user.phone };
-    await this.db.$transaction(async (tx) => {
-      const user = await tx.user.update({ where: { id: userId }, data: input });
+    await this.users.transaction(async (tx) => {
+      const user = await this.users.updateUser(tx, userId, input);
       await this.audit.record(tx, {
         action: 'user.updated',
         resourceType: 'User',
@@ -147,11 +121,8 @@ export class UsersService {
     if (wasOwner && !staysOwner) await this.assertNotLastOwner(userId);
 
     const before = this.describeRoles(target.roles);
-    await this.db.$transaction(async (tx) => {
-      await tx.userRole.deleteMany({ where: { userId } });
-      await tx.userRole.createMany({
-        data: assignments.map((a) => ({ organizationId: auth().orgId, userId, ...a })),
-      });
+    await this.users.transaction(async (tx) => {
+      await this.users.replaceRoles(tx, auth().orgId, userId, assignments);
       await this.audit.record(tx, {
         action: 'user.roles_changed',
         resourceType: 'User',
@@ -172,17 +143,9 @@ export class UsersService {
     await this.assertCanManage(target, 'user.deactivate');
     if (!active && this.isOwner(target)) await this.assertNotLastOwner(userId);
 
-    await this.db.$transaction(async (tx) => {
-      await tx.organizationMember.update({
-        where: { organizationId_userId: { organizationId: auth().orgId, userId } },
-        data: { status: active ? 'ACTIVE' : 'INACTIVE' },
-      });
-      if (!active) {
-        await tx.refreshToken.updateMany({
-          where: { userId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-      }
+    await this.users.transaction(async (tx) => {
+      await this.users.setStatus(tx, auth().orgId, userId, active ? 'ACTIVE' : 'INACTIVE');
+      if (!active) await this.users.revokeRefreshTokens(tx, userId);
       await this.audit.record(tx, {
         action: active ? 'user.activated' : 'user.deactivated',
         resourceType: 'User',
@@ -202,11 +165,8 @@ export class UsersService {
     const target = await this.findOr404(userId);
     await this.assertCanManage(target, 'user.update');
     const passwordHash = await hashPassword(newPassword);
-    await this.db.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: userId },
-        data: { passwordHash, mustChangePassword: true, failedLoginCount: 0, lockedUntil: null },
-      });
+    await this.users.transaction(async (tx) => {
+      await this.users.updateUser(tx, userId, { passwordHash, mustChangePassword: true, failedLoginCount: 0, lockedUntil: null });
       await this.audit.record(tx, {
         action: 'user.password_reset_by_admin',
         resourceType: 'User',
@@ -221,10 +181,7 @@ export class UsersService {
 
   /** 404 for users outside the organization, or outside a store-scoped viewer's stores. */
   private async findOr404(userId: string): Promise<Member> {
-    const member = await this.db.organizationMember.findUnique({
-      where: { organizationId_userId: { organizationId: auth().orgId, userId } },
-      include,
-    });
+    const member = await this.users.findMember(auth().orgId, userId);
     if (!member) throw notFound('User');
     const scope = storeScope('user.view');
     if (scope !== 'ALL' && !member.roles.some((r) => r.storeId && scope.includes(r.storeId))) {
@@ -307,9 +264,7 @@ export class UsersService {
 
   private async assertNotLastOwner(userId: string): Promise<void> {
     const owner = await this.roles.byKey('OWNER');
-    const others = await this.db.userRole.count({
-      where: { roleId: owner.id, userId: { not: userId }, member: { status: 'ACTIVE' } },
-    });
+    const others = await this.users.countOtherActiveHolders(owner.id, userId);
     if (!others) {
       throw new AppError('LAST_OWNER', 'The organization must keep at least one active Owner');
     }
@@ -323,10 +278,7 @@ export class UsersService {
     for (const field of ['email', 'phone', 'username'] as const) {
       const value = fields[field];
       if (!value) continue;
-      const existing = await this.prisma.user.findFirst({
-        where: { [field]: value, id: { not: exceptUserId } },
-        select: { id: true },
-      });
+      const existing = await this.users.findOtherUser(field, value, exceptUserId);
       if (existing) {
         const path = field === 'username' ? 'usernameSuffix' : field;
         throw new AppError('DUPLICATE', `This ${field} is already used by another account`, { field: path });
@@ -336,25 +288,5 @@ export class UsersService {
 
   private describeRoles(roles: Assigned[]) {
     return roles.map((r) => ({ roleId: r.roleId, role: r.role.name, storeId: r.storeId }));
-  }
-
-  private toDto(m: Member): UserDto {
-    return {
-      id: m.user.id,
-      name: m.user.name,
-      email: m.user.email,
-      phone: m.user.phone,
-      username: m.user.username,
-      status: m.status,
-      mustChangePassword: m.user.mustChangePassword,
-      roles: m.roles.map((r) => ({
-        roleId: r.roleId,
-        roleKey: r.role.key as RoleKey | null,
-        roleName: r.role.name,
-        storeId: r.storeId,
-        storeName: r.store?.name ?? null,
-      })),
-      createdAt: m.createdAt.toISOString(),
-    };
   }
 }

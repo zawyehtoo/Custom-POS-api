@@ -1,40 +1,36 @@
-import { Inject, Injectable } from '@nestjs/common';
-import type { createNamedSchema, listNamedQuery, NamedDto, updateNamedSchema } from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { Injectable } from '@nestjs/common';
 import { AuditService } from '../../common/audit.service';
 import { assertCan } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
-import { TENANT_PRISMA, type TenantPrisma } from '../../common/prisma';
+import {
+  toNamedDto,
+  type CreateNamedDto,
+  type ListNamedQueryDto,
+  type NamedDto,
+  type NameKind,
+  type UpdateNamedDto,
+} from './catalog.dto';
+import { NamesRepository } from './names.repository';
 
-export type NameKind = 'category' | 'brand';
 const LABEL: Record<NameKind, string> = { category: 'Category', brand: 'Brand' };
 
 /** Categories and brands: flat, organization-wide name lists (PRD §5.3). */
 @Injectable()
 export class NamesService {
   constructor(
-    @Inject(TENANT_PRISMA) private readonly db: TenantPrisma,
+    private readonly names: NamesRepository,
     private readonly audit: AuditService,
   ) {}
 
-  // Category and Brand have the same shape, so one delegate type serves both.
-  private model(kind: NameKind) {
-    return this.db[kind] as unknown as TenantPrisma['category'];
+  async list(kind: NameKind, q: ListNamedQueryDto): Promise<NamedDto[]> {
+    const rows = await this.names.findMany(kind, { status: q.status });
+    return rows.map(toNamedDto);
   }
 
-  async list(kind: NameKind, q: z.output<typeof listNamedQuery>): Promise<NamedDto[]> {
-    const rows = await this.model(kind).findMany({
-      where: { status: q.status },
-      orderBy: { name: 'asc' },
-      include: { _count: { select: { products: true } } },
-    });
-    return rows.map((r) => ({ id: r.id, name: r.name, status: r.status, productCount: r._count.products }));
-  }
-
-  async create(kind: NameKind, input: z.output<typeof createNamedSchema>): Promise<NamedDto> {
+  async create(kind: NameKind, input: CreateNamedDto): Promise<NamedDto> {
     await this.assertNameFree(kind, input.name);
-    const row = await this.db.$transaction(async (tx) => {
-      const created = await (tx[kind] as unknown as TenantPrisma['category']).create({ data: { name: input.name } as never });
+    const row = await this.names.transaction(async (tx) => {
+      const created = await this.names.create(tx, kind, input.name);
       await this.audit.record(tx, {
         action: `${kind}.created`,
         resourceType: LABEL[kind],
@@ -46,17 +42,13 @@ export class NamesService {
     return { id: row.id, name: row.name, status: row.status, productCount: 0 };
   }
 
-  async update(kind: NameKind, id: string, input: z.output<typeof updateNamedSchema>): Promise<NamedDto> {
-    const before = await this.model(kind).findUnique({ where: { id } });
+  async update(kind: NameKind, id: string, input: UpdateNamedDto): Promise<NamedDto> {
+    const before = await this.names.findById(kind, id);
     if (!before) throw notFound(LABEL[kind]);
     if (input.status && input.status !== before.status) assertCan('product.archive');
     if (input.name && input.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(kind, input.name);
-    const after = await this.db.$transaction(async (tx) => {
-      const updated = await (tx[kind] as unknown as TenantPrisma['category']).update({
-        where: { id },
-        data: input,
-        include: { _count: { select: { products: true } } },
-      });
+    const after = await this.names.transaction(async (tx) => {
+      const updated = await this.names.update(tx, kind, id, input);
       await this.audit.record(tx, {
         action: `${kind}.updated`,
         resourceType: LABEL[kind],
@@ -66,11 +58,11 @@ export class NamesService {
       });
       return updated;
     });
-    return { id: after.id, name: after.name, status: after.status, productCount: after._count.products };
+    return toNamedDto(after);
   }
 
   private async assertNameFree(kind: NameKind, name: string) {
-    const taken = await this.model(kind).findFirst({ where: { name: { equals: name, mode: 'insensitive' } } });
+    const taken = await this.names.findByName(kind, name);
     if (taken) throw new AppError('DUPLICATE', `${LABEL[kind]} ${taken.name} already exists`, { field: 'name' });
   }
 }

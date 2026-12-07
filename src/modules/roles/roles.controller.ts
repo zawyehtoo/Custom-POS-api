@@ -1,8 +1,8 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
-import { createRoleSchema, id, updateRoleSchema } from '@zawyehtoo/shared';
-import type { z } from 'zod';
+import { id } from '@zawyehtoo/shared';
 import { RequirePermission } from '../../common/access';
 import { ZodPipe } from '../../common/zod.pipe';
+import { createRoleSchema, updateRoleSchema, type CreateRoleDto, type UpdateRoleDto } from './roles.dto';
 import { RolesAdminService } from './roles.service';
 
 @Controller('roles')
@@ -17,7 +17,7 @@ export class RolesController {
 
   @RequirePermission('role.manage')
   @Post()
-  create(@Body(new ZodPipe(createRoleSchema)) body: z.output<typeof createRoleSchema>) {
+  create(@Body(new ZodPipe(createRoleSchema)) body: CreateRoleDto) {
     return this.roles.create(body);
   }
 
@@ -31,7 +31,7 @@ export class RolesController {
   @Patch(':id')
   update(
     @Param('id', new ZodPipe(id)) roleId: string,
-    @Body(new ZodPipe(updateRoleSchema)) body: z.output<typeof updateRoleSchema>,
+    @Body(new ZodPipe(updateRoleSchema)) body: UpdateRoleDto,
   ) {
     return this.roles.update(roleId, body);
   }

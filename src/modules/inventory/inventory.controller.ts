@@ -1,20 +1,24 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { id } from '@zawyehtoo/shared';
+import { RequirePermission } from '../../common/access';
+import { ZodPipe } from '../../common/zod.pipe';
 import {
   adjustStockSchema,
-  id,
   inventoryListQuery,
   movementsQuery,
   openingStockSchema,
   receiptsQuery,
   receiveStockSchema,
   thresholdSchema,
-} from '@zawyehtoo/shared';
-import type { z } from 'zod';
-import { RequirePermission } from '../../common/access';
-import { ZodPipe } from '../../common/zod.pipe';
+  type AdjustStockDto,
+  type InventoryListQueryDto,
+  type MovementsQueryDto,
+  type OpeningStockDto,
+  type ReceiptsQueryDto,
+  type ReceiveStockDto,
+  type ThresholdDto,
+} from './inventory.dto';
 import { InventoryService } from './inventory.service';
-
-type Out<T extends z.ZodType> = z.output<T>;
 
 /** Technical Plan Part 2 §7.3 (Inventory) and §7.4. Store scoping is checked in the service. */
 @Controller('inventory')
@@ -23,25 +27,25 @@ export class InventoryController {
 
   @RequirePermission('inventory.view')
   @Get()
-  list(@Query(new ZodPipe(inventoryListQuery)) q: Out<typeof inventoryListQuery>) {
+  list(@Query(new ZodPipe(inventoryListQuery)) q: InventoryListQueryDto) {
     return this.inventory.list(q);
   }
 
   @RequirePermission('inventory.adjust')
   @Post('opening')
-  opening(@Body(new ZodPipe(openingStockSchema)) body: Out<typeof openingStockSchema>) {
+  opening(@Body(new ZodPipe(openingStockSchema)) body: OpeningStockDto) {
     return this.inventory.opening(body);
   }
 
   @RequirePermission('inventory.receive')
   @Post('receipts')
-  receive(@Body(new ZodPipe(receiveStockSchema)) body: Out<typeof receiveStockSchema>) {
+  receive(@Body(new ZodPipe(receiveStockSchema)) body: ReceiveStockDto) {
     return this.inventory.receive(body);
   }
 
   @RequirePermission('inventory.view')
   @Get('receipts')
-  receipts(@Query(new ZodPipe(receiptsQuery)) q: Out<typeof receiptsQuery>) {
+  receipts(@Query(new ZodPipe(receiptsQuery)) q: ReceiptsQueryDto) {
     return this.inventory.receipts(q);
   }
 
@@ -53,20 +57,20 @@ export class InventoryController {
 
   @RequirePermission('inventory.adjust')
   @Post('adjustments')
-  adjust(@Body(new ZodPipe(adjustStockSchema)) body: Out<typeof adjustStockSchema>) {
+  adjust(@Body(new ZodPipe(adjustStockSchema)) body: AdjustStockDto) {
     return this.inventory.adjust(body);
   }
 
   @RequirePermission('inventory.adjust')
   @Put('thresholds')
   @HttpCode(200)
-  threshold(@Body(new ZodPipe(thresholdSchema)) body: Out<typeof thresholdSchema>) {
+  threshold(@Body(new ZodPipe(thresholdSchema)) body: ThresholdDto) {
     return this.inventory.setThreshold(body);
   }
 
   @RequirePermission('inventory.view')
   @Get('movements')
-  movements(@Query(new ZodPipe(movementsQuery)) q: Out<typeof movementsQuery>) {
+  movements(@Query(new ZodPipe(movementsQuery)) q: MovementsQueryDto) {
     return this.inventory.movements(q);
   }
 }

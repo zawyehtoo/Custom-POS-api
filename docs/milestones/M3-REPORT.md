@@ -6,7 +6,7 @@
 
 ## Features
 - **Stock ledger:**
-  - Every stock change goes through one function (`src/modules/inventory/ledger.ts`). It runs inside the caller's transaction:
+  - Every stock change goes through one function (`StockLedger` in `src/modules/inventory/stock-ledger.ts`). It runs inside the caller's transaction:
     1. Create the store and variant's `Inventory` row if it's missing.
     2. Change the row with a conditional `UPDATE`. This locks the row until commit.
     3. Append a `StockMovement` with the resulting balance.
