@@ -64,6 +64,9 @@ const CASES: Record<string, (r: Resources) => Call> = {
   'POST /sessions/:id/close': (r) => ({ method: 'post', path: `/sessions/${r.sessionId}/close`, body: { countedCash: '0' } }),
   'POST /sessions/:id/force-close': (r) => ({ method: 'post', path: `/sessions/${r.sessionId}/force-close`, body: { countedCash: '0', note: 'Hijack' } }),
   'GET /sales/:id': (r) => ({ method: 'get', path: `/sales/${r.saleId}` }),
+  'GET /customers/:id': (r) => ({ method: 'get', path: `/customers/${r.customerId}` }),
+  'PATCH /customers/:id': (r) => ({ method: 'patch', path: `/customers/${r.customerId}`, body: { name: 'Hijacked' } }),
+  'GET /customers/:id/sales': (r) => ({ method: 'get', path: `/customers/${r.customerId}/sales` }),
 };
 
 /** Stock writes, once with A's store and B's variant, once with B's store and A's variant. */
@@ -226,6 +229,7 @@ describe('lists never include another organization’s records', () => {
     ['/inventory/receipts', () => resources.receiptId],
     ['/sessions', () => resources.sessionId],
     ['/sales', () => resources.saleId],
+    ['/sales?q=-0', () => resources.saleId],
     ['/customers', () => resources.customerId],
     ['/payments/reference-check?reference=x', () => resources.saleId],
   ])('%s', async (path, idOf) => {
@@ -243,6 +247,8 @@ describe('organization A is untouched', () => {
     const product = await http().get(`/api/v1/products/${resources.productId}`).set(bearer(a.token)).expect(200);
     expect(product.body).toMatchObject({ name: 'Cola', categoryName: 'Drinks', brandName: 'Fizz' });
     expect(product.body.variants[0]).toMatchObject({ price: '1000', barcodes: [{ code: 'XTENANT2' }] });
+    const customer = await http().get(`/api/v1/customers/${resources.customerId}`).set(bearer(a.token)).expect(200);
+    expect(customer.body).toMatchObject({ name: 'Ko Aung', salesCount: 1 });
   });
 });
 

@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PAYMENT_METHOD_LABELS, priceCart, PricingError, REFERENCE_REQUIRED_METHODS, toCents, type Paginated } from '@zawyehtoo/shared';
 import { AuditService } from '../../common/audit.service';
-import { assertCan, auth, can, holdsAnywhere, storeFilter } from '../../common/context';
+import { assertCan, auth, can, holdsAnywhere, storeFilter, storeScope } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
 import { isUniqueViolation, requestHash } from '../../common/idempotency';
 import { pageArgs, paginated } from '../../common/pagination';
@@ -229,16 +229,32 @@ export class SalesService {
     return toSaleDto(sale, holdsAnywhere('product.view_cost'));
   }
 
-  /** The POS's recent sales (one session) or a store's sales. Full filters arrive with the M5 sales screen. */
+  /** Sales history (PRD §5.7), also the POS's recent sales (sessionId). Filters combine. */
   async list(q: SalesQueryDto): Promise<Paginated<SaleDto>> {
-    const { userId } = auth();
-    const where: Prisma.SaleWhereInput = { sessionId: q.sessionId, storeId: q.storeId ?? storeFilter('sale.view') };
     if (q.storeId) {
       if (!(await this.sales.storeExists(q.storeId))) throw notFound('Store');
       assertCan('sale.view', q.storeId);
     }
-    // Cashiers see only their own sales (Technical Plan §7.4).
-    if (!(q.storeId ? seesAllSales(q.storeId) : holdsAnywhere('register.view_history') || holdsAnywhere('report.view'))) where.cashierId = userId;
+    const and: Prisma.SaleWhereInput[] = [];
+    const visible = visibleSales(auth().userId);
+    if (visible) and.push(visible);
+    if (q.q) {
+      and.push({
+        OR: [
+          { number: { contains: q.q, mode: 'insensitive' } },
+          { payments: { some: { reference: { contains: q.q, mode: 'insensitive' } } } },
+        ],
+      });
+    }
+    const where: Prisma.SaleWhereInput = {
+      storeId: q.storeId ?? storeFilter('sale.view'),
+      sessionId: q.sessionId,
+      cashierId: q.cashierId,
+      customerId: q.customerId,
+      createdAt: { gte: q.from, lt: q.to },
+      payments: q.method ? { some: { method: q.method } } : undefined,
+      AND: and,
+    };
     const [rows, total] = await this.sales.findPage(where, pageArgs(q));
     const cost = holdsAnywhere('product.view_cost');
     return paginated(rows.map((r) => toSaleDto(r, cost)), total, q);
@@ -267,6 +283,17 @@ export class SalesService {
 const orderedId = (i: number) => `${i.toString(16).padStart(8, '0')}${randomUUID().slice(8)}`;
 
 const fromDiff = (a: string, b: string) => new Prisma.Decimal(a).sub(b).toString();
+
+/**
+ * Cashiers see only their own sales (Technical Plan §7.4). Managers (session history or reports in a
+ * store) see everyone's sales in that store. Undefined: no restriction.
+ */
+function visibleSales(userId: string): Prisma.SaleWhereInput | undefined {
+  const history = storeScope('register.view_history');
+  const reports = storeScope('report.view');
+  if (history === 'ALL' || reports === 'ALL') return undefined;
+  return { OR: [{ cashierId: userId }, { storeId: { in: [...history, ...reports] } }] };
+}
 
 /** Managers (session history or reports in the store) see everyone's sales; cashiers only their own. */
 // ponytail: inferred from existing permissions; M5 may add an explicit "see all sales" permission.

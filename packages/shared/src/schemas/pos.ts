@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { blankAsUndefined, id, money, optionalText, pagination, phone, text } from './common';
+import { blankAsNull, blankAsUndefined, email, id, money, optionalText, pagination, phone, text } from './common';
 import { PAYMENT_METHODS, type PaymentMethod } from '../enums';
 
 // Registers, sessions, checkout and sales: Technical Plan Part 2 §7.3 and §7.4. PRD §5.4, §5.5, §5.9.
@@ -198,6 +198,14 @@ export interface TotalMismatchDetails {
 export const salesQuery = pagination.extend({
   sessionId: id.optional(),
   storeId: id.optional(),
+  cashierId: id.optional(),
+  customerId: id.optional(),
+  method: z.enum(PAYMENT_METHODS).optional(),
+  /** Part of a sale number, or a payment reference. */
+  q: blankAsUndefined(z.string().trim().max(60)),
+  /** From this instant (inclusive) up to `to` (exclusive). */
+  from: ISO.optional(),
+  to: ISO.optional(),
 });
 
 export const referenceCheckQuery = z.object({ reference: z.string().trim().min(1).max(60) });
@@ -206,14 +214,38 @@ export interface ReferenceCheckDto {
   sales: { id: string; number: string; createdAt: string; method: PaymentMethod }[];
 }
 
-// ─── Customers (the POS picker; full customer screens come in M5) ─
+// ─── Customers (organization-wide, shared by stores: PRD §5.8) ─
 
-export const createCustomerSchema = z.object({ name: text(120), phone: blankAsUndefined(phone) });
+export const createCustomerSchema = z.object({
+  name: text(120),
+  phone: blankAsUndefined(phone),
+  email: blankAsUndefined(email),
+  address: optionalText(300),
+  note: optionalText(500),
+});
+/** Omitted fields stay as they are; an empty phone, email, address or note clears it. */
+export const updateCustomerSchema = z.object({
+  name: text(120).optional(),
+  phone: blankAsNull(phone),
+  email: blankAsNull(email),
+  address: optionalText(300),
+  note: optionalText(500),
+});
 export const customersQuery = pagination.extend({ search: z.string().trim().max(100).optional() });
 
 export interface CustomerDto {
   id: string;
   name: string;
   phone: string | null;
+  email: string | null;
+  address: string | null;
+  note: string | null;
   createdAt: string;
+}
+
+/** GET /customers/:id. Spend counts every store's sales, whoever rang them up. */
+export interface CustomerDetailDto extends CustomerDto {
+  lifetimeSpend: string;
+  salesCount: number;
+  lastPurchaseAt: string | null;
 }
