@@ -11,3 +11,4 @@ export * from './schemas/catalog';
 export * from './schemas/inventory';
 export * from './pricing';
 export * from './schemas/pos';
+export * from './schemas/reports';

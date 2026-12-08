@@ -130,6 +130,10 @@ function sale(sessionId: string, variantId: string) {
   return { sessionId, items: [{ variantId, quantity: '1' }], payments: [{ method: 'CASH', amount: '1' }], expectedTotal: '1' };
 }
 
+/** A date range that covers today in any timezone. */
+const DAY_BEFORE = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+const DAY_AFTER = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+
 let app: INestApplication;
 let a: Org;
 let b: Org;
@@ -232,9 +236,25 @@ describe('lists never include another organization’s records', () => {
     ['/sales?q=-0', () => resources.saleId],
     ['/customers', () => resources.customerId],
     ['/payments/reference-check?reference=x', () => resources.saleId],
+    [`/dashboard?from=${DAY_BEFORE}&to=${DAY_AFTER}`, () => resources.storeId],
+    [`/reports/sales?groupBy=store&from=${DAY_BEFORE}&to=${DAY_AFTER}`, () => resources.storeId],
+    [`/reports/sales?groupBy=product&from=${DAY_BEFORE}&to=${DAY_AFTER}`, () => resources.variantId],
+    ['/reports/inventory', () => resources.variantId],
+    [`/reports/sessions?from=${DAY_BEFORE}&to=${DAY_AFTER}`, () => resources.sessionId],
   ])('%s', async (path, idOf) => {
     const res = await http().get(`/api/v1${path}`).set(bearer(b.token)).expect(200);
     expect(JSON.stringify(res.body)).not.toContain(idOf());
+  });
+});
+
+describe("reports for organization A's store", () => {
+  it.each([
+    `/dashboard?storeId=STORE&from=${DAY_BEFORE}&to=${DAY_AFTER}`,
+    `/reports/sales?storeId=STORE&from=${DAY_BEFORE}&to=${DAY_AFTER}`,
+    '/reports/inventory?storeId=STORE',
+    `/reports/sessions?storeId=STORE&from=${DAY_BEFORE}&to=${DAY_AFTER}`,
+  ])('%s is 404', async (path) => {
+    await http().get(`/api/v1${path.replace('STORE', resources.storeId)}`).set(bearer(b.token)).expect(404);
   });
 });
 
