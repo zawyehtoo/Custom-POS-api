@@ -83,18 +83,22 @@ describe('login', () => {
     expect(wrong.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 
-  it('locks the account after 5 failures, even for the right password', async () => {
+  it('locks an IP after 5 failures, even for the right password, without revealing the lock', async () => {
     const org = await registerOrg();
-    for (let i = 0; i < 5; i++) await login(org.email, 'wrong-password').expect(401);
-    const locked = await login(org.email).expect(429);
-    expect(locked.body.error.code).toBe('RATE_LIMITED');
+    let wrong!: request.Response;
+    for (let i = 0; i < 5; i++) wrong = await login(org.email, 'wrong-password').expect(401);
+    const locked = await login(org.email).expect(401);
+    expect(locked.body.error).toEqual(wrong.body.error);
+    expect(locked.body.error.code).toBe('INVALID_CREDENTIALS');
+    // Another client IP is not locked out (trust proxy 1: X-Forwarded-For is the client IP).
+    await login(org.email).set('X-Forwarded-For', '203.0.113.7').expect(200);
   });
 
-  it('locks the account when wrong guesses arrive in parallel', async () => {
+  it('locks when wrong guesses arrive in parallel', async () => {
     const org = await registerOrg();
     await Promise.all(Array.from({ length: 8 }, () => login(org.email, 'wrong-password')));
-    const locked = await login(org.email).expect(429);
-    expect(locked.body.error.code).toBe('RATE_LIMITED');
+    const locked = await login(org.email).expect(401);
+    expect(locked.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 });
 

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PAYMENT_METHODS } from '@zawyehtoo/shared';
 import { AuditService } from '../../common/audit.service';
-import { auth } from '../../common/context';
+import { assertCan, auth, can } from '../../common/context';
 import { AppError } from '../../common/errors';
 import {
   toOrganizationDto,
@@ -27,11 +27,14 @@ export class OrganizationsService {
     return this.orgs.findOrThrow(auth().orgId);
   }
 
+  // Organization-level data: a store-scoped grant of these permissions is not enough.
   async get(): Promise<OrganizationDto> {
+    assertCan('organization.view');
     return toOrganizationDto(await this.org());
   }
 
   async rename(name: string): Promise<OrganizationDto> {
+    assertCan('organization.update');
     const before = await this.org();
     await this.orgs.organizationTransaction(async (tx) => {
       await this.orgs.update(tx, before.id, { name });
@@ -47,10 +50,12 @@ export class OrganizationsService {
   }
 
   async settings(): Promise<SettingsDto> {
+    if (!can('settings.update')) assertCan('organization.view');
     return toSettingsDto(await this.org());
   }
 
   async updateSettings(input: UpdateSettingsDto): Promise<SettingsDto> {
+    assertCan('settings.update');
     const before = await this.settings();
     await this.orgs.organizationTransaction(async (tx) => {
       await this.orgs.update(tx, auth().orgId, input);
@@ -75,6 +80,7 @@ export class OrganizationsService {
   }
 
   async updatePaymentMethod(method: PaymentMethod, input: UpdatePaymentMethodDto): Promise<PaymentMethodSettingDto> {
+    assertCan('settings.update');
     if (method === 'CASH' && input.enabled === false) {
       throw new AppError('VALIDATION_ERROR', 'Cash cannot be disabled', [
         { path: 'enabled', message: 'Cash cannot be disabled' },

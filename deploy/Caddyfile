@@ -1,6 +1,19 @@
 # One origin for web and API (Technical Plan §1.1). Caddy obtains the TLS certificate.
 {$DOMAIN} {
 	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		# The POS scans barcodes with the camera.
+		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		-Server
+		-X-Powered-By
+		# Report-only until Next.js inline scripts carry a nonce. S3_PUBLIC_URL (product images) is
+		# passed to Caddy in docker-compose.yml; set it to the same value as in api.env.
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: {$S3_PUBLIC_URL}; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
 	handle /api/* {
 		reverse_proxy api:4101
 	}

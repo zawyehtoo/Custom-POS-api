@@ -12,6 +12,7 @@ services:
     ports: ["80:80", "443:443"]
     environment:
       DOMAIN: ${DOMAIN}
+      S3_PUBLIC_URL: ${S3_PUBLIC_URL:-} # product image host for the CSP; same value as in api.env
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

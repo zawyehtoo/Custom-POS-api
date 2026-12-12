@@ -12,7 +12,10 @@ import { toMeDto, type Me, type RegisterDto, type Session } from './auth.dto';
 import { AuthRepository } from './auth.repository';
 import { MailerService } from './mailer.service';
 
+/** Wrong passwords from one client IP before that IP is locked out of the account. */
 const MAX_FAILED_LOGINS = 5;
+/** Account-wide safety net (DB counter) against guessing spread over many IPs. */
+const MAX_ACCOUNT_FAILED_LOGINS = 50;
 const LOCK_MINUTES = 15;
 const RESET_TOKEN_MINUTES = 30;
 /** A rotated refresh token may be presented again this soon without counting as theft (parallel tabs). */
@@ -21,6 +24,9 @@ const REFRESH_REUSE_GRACE_MS = 30_000;
 @Injectable()
 export class AuthService {
   private readonly dummyHash = hashPassword('timing-equaliser');
+  // ponytail: per-process lockout map keyed `${userId}:${ip}`; with more than one API instance each
+  // keeps its own count, so move it to the DB or Redis when running more than one instance.
+  private readonly ipFailures = new Map<string, { count: number; lockedUntil: number }>();
 
   constructor(
     private readonly repo: AuthRepository,
@@ -84,19 +90,27 @@ export class AuthService {
     const membership = await this.repo.findFirstActiveMembership(user.id);
     const orgId = membership?.organizationId ?? null;
 
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      throw new AppError('RATE_LIMITED', `Too many failed attempts. Try again in ${LOCK_MINUTES} minutes.`);
-    }
+    // A lock answers exactly like a wrong password (no account enumeration); the hash still runs so
+    // timing matches, and a correct password is still refused while locked.
+    const key = `${user.id}:${context().ip ?? ''}`;
+    const now = Date.now();
+    const ipEntry = this.ipFailures.get(key);
+    const locked = (user.lockedUntil && user.lockedUntil.getTime() > now) || (ipEntry && ipEntry.lockedUntil > now);
+    const passwordOk = await verifyPassword(password, user.passwordHash);
 
-    if (!(await verifyPassword(password, user.passwordHash))) {
-      // Atomic increment: parallel wrong guesses must all count toward the lock.
-      const { failedLoginCount } = await this.repo.updateUser(user.id, { failedLoginCount: { increment: 1 } });
-      const lock = failedLoginCount >= MAX_FAILED_LOGINS;
-      if (lock) {
-        await this.repo.updateUser(user.id, {
-          failedLoginCount: 0,
-          lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000),
-        });
+    if (locked || !passwordOk) {
+      let lock = false;
+      if (!locked) {
+        lock = this.countIpFailure(key, now);
+        // Atomic increment: parallel wrong guesses must all count toward the lock.
+        const { failedLoginCount } = await this.repo.updateUser(user.id, { failedLoginCount: { increment: 1 } });
+        if (failedLoginCount >= MAX_ACCOUNT_FAILED_LOGINS) {
+          lock = true;
+          await this.repo.updateUser(user.id, {
+            failedLoginCount: 0,
+            lockedUntil: new Date(now + LOCK_MINUTES * 60_000),
+          });
+        }
       }
       await this.audit.record(this.repo.db, {
         organizationId: orgId,
@@ -104,6 +118,7 @@ export class AuthService {
         action: lock ? 'auth.locked' : 'auth.login_failed',
         resourceType: 'User',
         resourceId: user.id,
+        after: locked ? { locked: true } : undefined,
       });
       throw invalidCredentials();
     }
@@ -111,6 +126,7 @@ export class AuthService {
     // Deactivated members and suspended organizations can't sign in (PRD §5.1).
     if (!orgId) throw invalidCredentials();
 
+    this.ipFailures.delete(key);
     if (user.failedLoginCount || user.lockedUntil) {
       await this.repo.updateUser(user.id, { failedLoginCount: 0, lockedUntil: null });
     }
@@ -122,6 +138,19 @@ export class AuthService {
       resourceId: user.id,
     });
     return { session: await this.createSession(user.id, orgId), me: await this.me(user.id, orgId) };
+  }
+
+  /** Counts a wrong password for this account+IP; true when it locks. Synchronous, so parallel guesses all count. */
+  private countIpFailure(key: string, now: number): boolean {
+    if (this.ipFailures.size > 10_000) {
+      for (const [k, v] of this.ipFailures) if (v.lockedUntil <= now) this.ipFailures.delete(k);
+    }
+    const entry = this.ipFailures.get(key) ?? { count: 0, lockedUntil: 0 };
+    entry.count += 1;
+    const lock = entry.count >= MAX_FAILED_LOGINS;
+    if (lock) Object.assign(entry, { count: 0, lockedUntil: now + LOCK_MINUTES * 60_000 });
+    this.ipFailures.set(key, entry);
+    return lock;
   }
 
   private findByIdentifier(raw: string): Promise<User | null> {
