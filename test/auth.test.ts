@@ -89,6 +89,13 @@ describe('login', () => {
     const locked = await login(org.email).expect(429);
     expect(locked.body.error.code).toBe('RATE_LIMITED');
   });
+
+  it('locks the account when wrong guesses arrive in parallel', async () => {
+    const org = await registerOrg();
+    await Promise.all(Array.from({ length: 8 }, () => login(org.email, 'wrong-password')));
+    const locked = await login(org.email).expect(429);
+    expect(locked.body.error.code).toBe('RATE_LIMITED');
+  });
 });
 
 describe('temporary passwords', () => {

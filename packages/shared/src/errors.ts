@@ -29,6 +29,7 @@ export const ERROR_STATUS = {
   UPLOADS_NOT_CONFIGURED: 503,
   RATE_LIMITED: 429,
   INTERNAL_ERROR: 500,
+  TRY_AGAIN: 503,
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_STATUS;

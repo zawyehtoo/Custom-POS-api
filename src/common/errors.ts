@@ -58,6 +58,8 @@ export class ErrorFilter implements ExceptionFilter {
       }
       // P2025: record missing. P2003: foreign key failed, e.g. an id from another organization.
       if (e.code === 'P2025' || e.code === 'P2003') return ['NOT_FOUND', 'Not found'];
+      // P2034: write conflict/deadlock. P2028: transaction API error/timeout. Safe for the client to retry.
+      if (e.code === 'P2034' || e.code === 'P2028') return ['TRY_AGAIN', 'The system is busy. Try again.'];
     }
     this.logger.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
     return ['INTERNAL_ERROR', 'Something went wrong'];

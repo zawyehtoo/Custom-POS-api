@@ -90,7 +90,9 @@ export class InventoryService {
         })),
       );
       // PRD §5.6: the variant's cost becomes the last received unit cost.
-      for (const i of input.items) {
+      // Same lock order as the stock ledger (by variantId) so concurrent receipts can't deadlock.
+      const byVariant = [...input.items].sort((a, b) => (a.variantId < b.variantId ? -1 : a.variantId > b.variantId ? 1 : 0));
+      for (const i of byVariant) {
         if (!variants.get(i.variantId)!.cost.equals(i.unitCost)) {
           await this.inventory.updateVariantCost(tx, i.variantId, i.unitCost);
         }

@@ -204,6 +204,17 @@ export class UsersService {
       if (this.isOwner(target) && !auth().isOwner) {
         throw new AppError('FORBIDDEN', 'Only an Owner can change another Owner');
       }
+      // No taking over a user who holds anything the caller lacks org-wide (e.g. a custom role vs an Admin).
+      // All assigned roles count, inactive ones too: they can be reactivated.
+      const roles = await this.roles.forOrg(auth().orgId);
+      const targetRoleIds = new Set(target.roles.map((r) => r.roleId));
+      const missing = roles
+        .filter((r) => targetRoleIds.has(r.id))
+        .flatMap((r) => r.permissions)
+        .filter((p) => storeScope(p) !== 'ALL');
+      if (missing.length) {
+        throw new AppError('FORBIDDEN', 'You can’t manage a user who has permissions you don’t have');
+      }
       return;
     }
     const manageable =
