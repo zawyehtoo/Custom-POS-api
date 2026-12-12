@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-const schema = z.object({
+/** Example values from .env.example and deploy/api.env.example: never valid in production. */
+const PLACEHOLDER_SECRETS = ['change-me-to-a-long-random-string-at-least-32-chars', 'generate-with-openssl-rand-base64-48'];
+
+export const configSchema = z
+  .object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().default(4101),
   DATABASE_URL: z.string().min(1),
@@ -22,8 +26,20 @@ const schema = z.object({
   S3_PUBLIC_URL: z.url().optional(),
   /** Only for S3-compatible storage other than AWS. */
   S3_ENDPOINT: z.url().optional(),
-});
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV !== 'production') return;
+    const secret = env.JWT_SECRET;
+    // 43 chars = base64 of 32 random bytes.
+    if (secret.length < 43 || secret.includes('generate-with') || PLACEHOLDER_SECRETS.includes(secret)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['JWT_SECRET'],
+        message: 'In production JWT_SECRET must be random, at least 43 characters (openssl rand -base64 48)',
+      });
+    }
+  });
 
-export type Config = z.infer<typeof schema>;
+export type Config = z.infer<typeof configSchema>;
 
-export const config: Config = schema.parse(process.env);
+export const config: Config = configSchema.parse(process.env);

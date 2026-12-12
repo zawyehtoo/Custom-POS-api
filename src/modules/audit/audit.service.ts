@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Paginated } from '@zawyehtoo/shared';
+import { assertCan } from '../../common/context';
 import { pageArgs, paginated } from '../../common/pagination';
 import { toAuditLogDto, type AuditLogDto, type ListAuditLogsQueryDto } from './audit.dto';
 import { AuditRepository } from './audit.repository';
@@ -14,6 +15,7 @@ export class AuditLogsService {
   constructor(private readonly logs: AuditRepository) {}
 
   async list(q: ListAuditLogsQueryDto): Promise<Paginated<AuditLogDto>> {
+    assertCan('audit.view'); // entries span every store: organization-wide only
     const where = {
       action: q.action,
       resourceType: q.resourceType,

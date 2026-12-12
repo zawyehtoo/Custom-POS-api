@@ -60,6 +60,18 @@ describe('custom roles', () => {
     expect((await me(token)).permissions).toEqual({ 'product.view': [org.storeId] });
   });
 
+  it('store-scoped grants of organization-level permissions do not reach org-wide data', async () => {
+    const org = await registerOrg();
+    const role = (await createRole(org.token, { name: 'Store auditor', storeScoped: true, permissions: ['audit.view', 'settings.update'] }).expect(201)).body;
+    const { token } = await staffWithRole(org, role.id, org.storeId);
+    expect((await http().get('/api/v1/audit-logs').set(bearer(token)).expect(403)).body.error.code).toBe('FORBIDDEN');
+    await http().patch('/api/v1/settings').set(bearer(token)).send({ allowNegativeStock: true }).expect(403);
+    await http().get('/api/v1/settings').set(bearer(token)).expect(403);
+
+    const admin = await staffWithRole(org, R.ADMIN);
+    await http().get('/api/v1/audit-logs').set(bearer(admin.token)).expect(200);
+  });
+
   it('blocks deactivation while active employees hold it; inactive roles cannot be assigned', async () => {
     const org = await registerOrg();
     const role = (await createRole(org.token, { name: 'Helper', storeScoped: false, permissions: ['dashboard.view'] }).expect(201)).body;
