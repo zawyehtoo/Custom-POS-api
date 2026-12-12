@@ -89,12 +89,15 @@ export class AuthService {
     }
 
     if (!(await verifyPassword(password, user.passwordHash))) {
-      const failed = user.failedLoginCount + 1;
-      const lock = failed >= MAX_FAILED_LOGINS;
-      await this.repo.updateUser(
-        user.id,
-        lock ? { failedLoginCount: 0, lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } : { failedLoginCount: failed },
-      );
+      // Atomic increment: parallel wrong guesses must all count toward the lock.
+      const { failedLoginCount } = await this.repo.updateUser(user.id, { failedLoginCount: { increment: 1 } });
+      const lock = failedLoginCount >= MAX_FAILED_LOGINS;
+      if (lock) {
+        await this.repo.updateUser(user.id, {
+          failedLoginCount: 0,
+          lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000),
+        });
+      }
       await this.audit.record(this.repo.db, {
         organizationId: orgId,
         actorId: user.id,

@@ -157,6 +157,34 @@ describe('admin password reset', () => {
     // loginStaff logs in with "temporary1" and changes it, so it passing proves the reset.
     await loginStaff(staff.loginId);
   });
+
+  it('refuses a custom role taking over a user with permissions it lacks', async () => {
+    const org = await registerOrg();
+    const roles = (await http().get('/api/v1/roles').set(bearer(org.token)).expect(200)).body as {
+      key: string | null;
+      permissions: string[];
+    }[];
+    const cashierPerms = roles.find((r) => r.key === 'CASHIER')!.permissions;
+    const custom = await http()
+      .post('/api/v1/roles')
+      .set(bearer(org.token))
+      .send({ name: 'Helpdesk', storeScoped: false, permissions: [...cashierPerms, 'user.view', 'user.update'] })
+      .expect(201);
+    const helpdesk = await createUser(org.token, { roles: [{ roleId: custom.body.id }] });
+    const token = await loginStaff(helpdesk.loginId);
+    const admin = await createUser(org.token, { roles: [{ roleId: R.ADMIN }] });
+    const cashier = await createUser(org.token, { roles: [{ roleId: R.CASHIER, storeId: org.storeId }] });
+    const reset = (id: string, t: string) =>
+      http().post(`${users}/${id}/reset-password`).set(bearer(t)).send({ newPassword: 'temporary1' });
+
+    expect((await reset(admin.id, token).expect(403)).body.error.code).toBe('FORBIDDEN');
+    await reset(cashier.id, token).expect(204);
+
+    // An Admin can still reset another Admin.
+    const adminToken = await loginStaff(admin.loginId);
+    const other = await createUser(org.token, { roles: [{ roleId: R.ADMIN }] });
+    await reset(other.id, adminToken).expect(204);
+  });
 });
 
 describe('roles and audit', () => {
