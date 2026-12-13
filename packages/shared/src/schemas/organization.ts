@@ -42,12 +42,25 @@ export interface PaymentMethodSettingDto {
 
 // ─── Stores ─────────────────────────────────────────────
 
+/**
+ * An IANA zone the runtime knows, or UTC. Checked through its canonical name because the
+ * supported list may hold the legacy alias (V8 lists Asia/Rangoon, not Asia/Yangon).
+ */
+function isTimeZone(tz: string): boolean {
+  try {
+    const canonical = new Intl.DateTimeFormat('en', { timeZone: tz }).resolvedOptions().timeZone;
+    return canonical === 'UTC' || Intl.supportedValuesOf('timeZone').includes(canonical);
+  } catch {
+    return false;
+  }
+}
+
 export const createStoreSchema = z.object({
   code: storeCode,
   name: text(120),
   address: optionalText(300),
   phone: optionalText(40),
-  timezone: z.string().default('Asia/Yangon'),
+  timezone: z.string().refine(isTimeZone, 'Unknown time zone').default('Asia/Yangon'),
   receiptHeader: optionalText(300),
   receiptFooter: optionalText(300),
 });

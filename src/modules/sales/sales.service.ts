@@ -260,18 +260,27 @@ export class SalesService {
     return paginated(rows.map((r) => toSaleDto(r, cost)), total, q);
   }
 
-  /** PRD §5.9: warn (never block) when a payment reference was used before. */
+  /**
+   * PRD §5.9: warn (never block) when a payment reference was used before anywhere in the
+   * organization. Only sales the caller may view are listed; the rest just count toward `used`.
+   */
   async referenceCheck(q: ReferenceCheckQueryDto): Promise<ReferenceCheckDto> {
     const rows = await this.sales.findPaymentsByReference(q.reference);
     return {
       used: rows.length > 0,
-      sales: rows.map((p) => ({ id: p.sale.id, number: p.sale.number, createdAt: p.sale.createdAt.toISOString(), method: p.method })),
+      sales: rows
+        .filter((p) => this.canSee(p.sale))
+        .map((p) => ({ id: p.sale.id, number: p.sale.number, createdAt: p.sale.createdAt.toISOString(), method: p.method })),
     };
+  }
+
+  private canSee(sale: { storeId: string; cashierId: string }) {
+    return can('sale.view', sale.storeId) && (sale.cashierId === auth().userId || seesAllSales(sale.storeId));
   }
 
   private assertCanSee(sale: { storeId: string; cashierId: string }) {
     assertCan('sale.view', sale.storeId);
-    if (sale.cashierId !== auth().userId && !seesAllSales(sale.storeId)) throw notFound('Sale');
+    if (!this.canSee(sale)) throw notFound('Sale');
   }
 }
 

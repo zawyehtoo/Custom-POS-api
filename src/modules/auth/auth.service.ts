@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { User } from '@prisma/client';
 import { normalizeMyanmarPhone } from '@zawyehtoo/shared';
@@ -23,6 +24,7 @@ const REFRESH_REUSE_GRACE_MS = 30_000;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger('Auth');
   private readonly dummyHash = hashPassword('timing-equaliser');
   // ponytail: per-process lockout map keyed `${userId}:${ip}`; with more than one API instance each
   // keeps its own count, so move it to the DB or Redis when running more than one instance.
@@ -166,10 +168,10 @@ export class AuthService {
 
   // ─── Tokens ───────────────────────────────────────────
 
-  private async createSession(userId: string, orgId: string): Promise<Session> {
+  private async createSession(userId: string, orgId: string, id?: string): Promise<Session> {
     const { token, hash } = newToken();
     const refreshExpires = new Date(Date.now() + config.REFRESH_TOKEN_TTL_DAYS * 86_400_000);
-    await this.repo.createRefreshToken({ userId, organizationId: orgId, tokenHash: hash, expiresAt: refreshExpires });
+    await this.repo.createRefreshToken({ id, userId, organizationId: orgId, tokenHash: hash, expiresAt: refreshExpires });
     return {
       accessToken: await this.jwt.signAsync({ sub: userId, org: orgId }),
       expiresIn: config.ACCESS_TOKEN_TTL_SECONDS,
@@ -178,29 +180,31 @@ export class AuthService {
     };
   }
 
-  /** Rotates the refresh token. Reuse of an already-rotated token revokes every session of the user. */
+  /**
+   * Rotates the refresh token; the claim is atomic, so parallel refreshes can't both rotate it.
+   * Inside the grace window a rotated token may mint exactly one more session (a parallel tab);
+   * beyond that it's refused, and reuse after the window revokes every session of the user.
+   */
   async refresh(refreshToken: string | undefined): Promise<Session> {
     if (!refreshToken) throw sessionExpired();
     const stored = await this.repo.findRefreshToken(sha256(refreshToken));
     if (!stored || stored.expiresAt < new Date()) throw sessionExpired();
+    const { id, userId, organizationId } = stored;
+    if (!(await this.access.load(userId, organizationId))) throw sessionExpired();
 
-    if (stored.revokedAt) {
-      const withinGrace =
-        stored.replacedById && Date.now() - stored.revokedAt.getTime() < REFRESH_REUSE_GRACE_MS;
-      if (!withinGrace) {
-        await this.revokeAll(stored.userId);
-        throw sessionExpired();
-      }
+    const replacementId = randomUUID();
+    if (await this.repo.claimForRotation(id, replacementId)) {
+      return this.createSession(userId, organizationId, replacementId);
     }
-
-    if (!(await this.access.load(stored.userId, stored.organizationId))) {
-      throw sessionExpired();
+    const graceStart = new Date(Date.now() - REFRESH_REUSE_GRACE_MS);
+    if (await this.repo.claimGraceSession(id, graceStart)) {
+      return this.createSession(userId, organizationId);
     }
-    const session = await this.createSession(stored.userId, stored.organizationId);
-    if (!stored.revokedAt) {
-      await this.repo.markReplaced(stored.id, sha256(session.refreshToken));
-    }
-    return session;
+    // Revoked by logout, rotated before the window, or its one grace session already taken.
+    const now = await this.repo.findRefreshToken(stored.tokenHash);
+    const inGrace = now?.replacedById && now.revokedAt && now.revokedAt > graceStart;
+    if (!inGrace) await this.revokeAll(userId);
+    throw sessionExpired();
   }
 
   async logout(refreshToken: string | undefined): Promise<void> {
@@ -225,11 +229,16 @@ export class AuthService {
       expiresAt: new Date(Date.now() + RESET_TOKEN_MINUTES * 60_000),
     });
     const link = `${config.APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
-    await this.mailer.send(
-      user.email!,
-      'Reset your RetailPOS password',
-      `Hello ${user.name},\n\nOpen this link within ${RESET_TOKEN_MINUTES} minutes to choose a new password:\n${link}\n\nIf you didn't ask for this, ignore this email.`,
-    );
+    try {
+      await this.mailer.send(
+        user.email!,
+        'Reset your RetailPOS password',
+        `Hello ${user.name},\n\nOpen this link within ${RESET_TOKEN_MINUTES} minutes to choose a new password:\n${link}\n\nIf you didn't ask for this, ignore this email.`,
+      );
+    } catch (e) {
+      // Same answer as for an unknown address; the error never carries the link.
+      this.logger.error(`Password reset email to user ${user.id} failed: ${e instanceof Error ? `${e.name}: ${e.message}` : 'unknown error'}`);
+    }
     await this.audit.record(this.repo.db, {
       organizationId: user.memberships[0].organizationId,
       actorId: user.id,
@@ -241,15 +250,14 @@ export class AuthService {
 
   async confirmPasswordReset(token: string, newPassword: string): Promise<void> {
     const stored = await this.repo.findPasswordResetToken(sha256(token));
-    if (!stored || stored.usedAt || stored.expiresAt < new Date()) {
-      throw new AppError('VALIDATION_ERROR', 'This reset link is invalid or has expired', [
+    const invalid = () =>
+      new AppError('VALIDATION_ERROR', 'This reset link is invalid or has expired', [
         { path: 'token', message: 'Invalid or expired link' },
       ]);
-    }
+    if (!stored || stored.usedAt || stored.expiresAt < new Date()) throw invalid();
     const passwordHash = await hashPassword(newPassword);
-    await this.repo.resetPassword(stored.userId, stored.id, passwordHash);
-    await this.revokeAll(stored.userId);
-    this.access.invalidate(stored.userId);
+    if (!(await this.repo.resetPassword(stored.userId, stored.id, passwordHash))) throw invalid();
+    await this.passwordChanged(stored.userId);
     await this.audit.record(this.repo.db, {
       organizationId: stored.user.memberships[0]?.organizationId ?? null,
       actorId: stored.userId,
@@ -277,13 +285,19 @@ export class AuthService {
       ]);
     }
     await this.repo.updateUser(user.id, { passwordHash: await hashPassword(newPassword), mustChangePassword: false });
-    await this.revokeAll(user.id, currentRefreshToken);
-    this.access.invalidate(user.id);
+    await this.passwordChanged(user.id, currentRefreshToken);
     await this.audit.record(this.repo.db, {
       action: 'auth.password_changed',
       resourceType: 'User',
       resourceId: user.id,
     });
+  }
+
+  /** After any password change: end other sessions and void outstanding reset links. */
+  async passwordChanged(userId: string, keepRefreshToken?: string): Promise<void> {
+    await this.revokeAll(userId, keepRefreshToken);
+    await this.repo.invalidateResetTokens(userId);
+    this.access.invalidate(userId);
   }
 
   // ─── /me ──────────────────────────────────────────────

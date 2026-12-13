@@ -108,13 +108,22 @@ export class AuthRepository {
     return this.db.refreshToken.findUnique({ where: { tokenHash } });
   }
 
-  /** Revokes the token and links it to the one that replaced it. */
-  async markReplaced(id: string, replacementHash: string): Promise<void> {
-    const replacement = await this.db.refreshToken.findUniqueOrThrow({ where: { tokenHash: replacementHash } });
-    await this.db.refreshToken.update({
-      where: { id },
-      data: { revokedAt: new Date(), replacedById: replacement.id },
+  /** Rotates a live token: revokes it and links its replacement. False if another request got there first. */
+  async claimForRotation(id: string, replacementId: string): Promise<boolean> {
+    const { count } = await this.db.refreshToken.updateMany({
+      where: { id, revokedAt: null },
+      data: { revokedAt: new Date(), replacedById: replacementId },
     });
+    return count === 1;
+  }
+
+  /** Takes the one extra session a token rotated after `rotatedAfter` may still mint. */
+  async claimGraceSession(id: string, rotatedAfter: Date): Promise<boolean> {
+    const { count } = await this.db.refreshToken.updateMany({
+      where: { id, replacedById: { not: null }, revokedAt: { gt: rotatedAfter }, graceUsedAt: null },
+      data: { graceUsedAt: new Date() },
+    });
+    return count === 1;
   }
 
   async revokeRefreshToken(tokenHash: string): Promise<void> {
@@ -124,15 +133,16 @@ export class AuthRepository {
     });
   }
 
+  /** Also spends every rotated token's grace session, so none can mint a new one afterwards. */
   async revokeAllRefreshTokens(userId: string, exceptHash?: string): Promise<void> {
-    await this.db.refreshToken.updateMany({
-      where: {
-        userId,
-        revokedAt: null,
-        ...(exceptHash ? { tokenHash: { not: exceptHash } } : {}),
-      },
-      data: { revokedAt: new Date() },
-    });
+    const now = new Date();
+    await this.db.$transaction([
+      this.db.refreshToken.updateMany({
+        where: { userId, revokedAt: null, ...(exceptHash ? { tokenHash: { not: exceptHash } } : {}) },
+        data: { revokedAt: now },
+      }),
+      this.db.refreshToken.updateMany({ where: { userId, replacedById: { not: null }, graceUsedAt: null }, data: { graceUsedAt: now } }),
+    ]);
   }
 
   // ─── Password reset tokens ────────────────────────────
@@ -149,14 +159,25 @@ export class AuthRepository {
     });
   }
 
-  /** Sets the new password and marks the token used, atomically. */
-  async resetPassword(userId: string, tokenId: string, passwordHash: string): Promise<void> {
-    await this.db.$transaction([
-      this.db.user.update({
+  /** Uses the token and sets the new password, atomically. False if the token was already used or expired. */
+  resetPassword(userId: string, tokenId: string, passwordHash: string): Promise<boolean> {
+    return this.db.$transaction(async (tx) => {
+      const now = new Date();
+      const { count } = await tx.passwordResetToken.updateMany({
+        where: { id: tokenId, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now },
+      });
+      if (count !== 1) return false;
+      await tx.user.update({
         where: { id: userId },
         data: { passwordHash, mustChangePassword: false, failedLoginCount: 0, lockedUntil: null },
-      }),
-      this.db.passwordResetToken.update({ where: { id: tokenId }, data: { usedAt: new Date() } }),
-    ]);
+      });
+      return true;
+    });
+  }
+
+  /** Voids every unused reset link of the user (after any password change). */
+  async invalidateResetTokens(userId: string): Promise<void> {
+    await this.db.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
   }
 }

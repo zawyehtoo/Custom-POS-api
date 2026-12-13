@@ -243,6 +243,8 @@ describe('checkout', () => {
     expect((await get(org.token, '/payments/reference-check?reference=qr-777').expect(200)).body).toMatchObject({ used: true, sales: [{ id: sale.id, method: 'MMQR' }] });
     expect((await get(org.token, '/payments/reference-check?reference=QR-778').expect(200)).body.used).toBe(false);
     const cashier = await seller(org);
+    // The warning is organization-wide, but another cashier's sale isn't listed.
+    expect((await get(cashier.token, '/payments/reference-check?reference=QR-777').expect(200)).body).toEqual({ used: true, sales: [] });
     await get(cashier.token, `/sales/${sale.id}`).expect(404);
     expect((await get(cashier.token, '/sales').expect(200)).body.total).toBe(0);
   });

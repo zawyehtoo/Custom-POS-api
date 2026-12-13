@@ -29,6 +29,14 @@ export class InventoryRepository extends TenantRepository {
     return org.allowNegativeStock;
   }
 
+  findRequest(idempotencyKey: string): Promise<{ requestHash: string; resultIds: string[] } | null> {
+    return this.db.inventoryRequest.findFirst({ where: { idempotencyKey }, select: { requestHash: true, resultIds: true } });
+  }
+
+  async createRequest(tx: Db, data: Prisma.InventoryRequestUncheckedCreateInput): Promise<void> {
+    await tx.inventoryRequest.create({ data });
+  }
+
   /** The receipt, then its items. */
   async createReceipt(
     tx: Db,

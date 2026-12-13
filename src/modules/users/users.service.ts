@@ -173,8 +173,7 @@ export class UsersService {
         resourceId: userId,
       });
     });
-    await this.authService.revokeAll(userId);
-    this.access.invalidate(userId);
+    await this.authService.passwordChanged(userId);
   }
 
   // ─── Rules ────────────────────────────────────────────

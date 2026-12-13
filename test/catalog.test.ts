@@ -219,6 +219,9 @@ describe('product images', () => {
     expect(up.imageKey).toMatch(new RegExp(`^products/${org.orgId}/[0-9a-f-]{36}\\.png$`));
     expect(up.uploadUrl).toContain(up.imageKey);
     expect(up.uploadUrl).toContain('X-Amz-Signature=');
+    const signed = new URL(up.uploadUrl).searchParams;
+    expect(signed.get('X-Amz-SignedHeaders')).toBe('content-length;content-type;host');
+    expect(signed.has('x-amz-checksum-crc32')).toBe(false);
     expect(up.imageUrl).toBe(`https://images.example.test/${up.imageKey}`);
     await post(org.token, '/uploads/product-image', { contentType: 'image/png', size: 3 * 1024 * 1024 }).expect(400);
     await post(org.token, '/uploads/product-image', { contentType: 'image/gif', size: 10 }).expect(400);

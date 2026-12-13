@@ -117,6 +117,8 @@ describe('cash rounding (§8.3)', () => {
     ['11650', 100, '11700', '50'],
     ['11649', 100, '11600', '-49'],
     ['11600', 100, '11600', '0'],
+    ['20', 50, '50', '30'], // a positive total never rounds to 0
+    ['49', 100, '100', '51'],
   ])('%s to the nearest %i → %s', (price, increment, total, rounding) => {
     expect(totals({ lines: [line(price)], cashRounding: increment, allCash: true })).toMatchObject({ total, rounding });
   });

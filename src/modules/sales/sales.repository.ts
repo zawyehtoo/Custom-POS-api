@@ -78,7 +78,7 @@ export class SalesRepository extends TenantRepository {
   findPaymentsByReference(reference: string) {
     return this.db.payment.findMany({
       where: { reference: { equals: reference, mode: 'insensitive' } },
-      include: { sale: { select: { id: true, number: true, createdAt: true } } },
+      include: { sale: { select: { id: true, number: true, createdAt: true, storeId: true, cashierId: true } } },
       orderBy: { createdAt: 'desc' },
       take: 5,
     });

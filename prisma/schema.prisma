@@ -101,6 +101,7 @@ model RefreshToken {
   expiresAt      DateTime  @db.Timestamptz
   revokedAt      DateTime? @db.Timestamptz
   replacedById   String?   @db.Uuid
+  graceUsedAt    DateTime? @db.Timestamptz // the one extra session allowed inside the reuse grace window
   createdAt      DateTime  @default(now()) @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id])
@@ -306,6 +307,7 @@ model RegisterSession {
   @@unique([id, organizationId])
   @@unique([id, storeId, organizationId])
   @@index([organizationId, storeId, openedAt])
+  @@index([organizationId, openedAt])
 }
 
 model CashMovement {
@@ -492,6 +494,21 @@ model InventoryReceiptItem {
 
   receipt InventoryReceipt @relation(fields: [receiptId, organizationId], references: [id, organizationId])
   variant ProductVariant   @relation(fields: [variantId, organizationId], references: [id, organizationId])
+
+  @@index([receiptId])
+}
+
+/// Idempotency-Key replays for stock receipts and adjustments (checkout keeps its key on Sale).
+/// resultIds: the receipt id, or the adjustment's movement ids.
+model InventoryRequest {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  idempotencyKey String
+  requestHash    String
+  resultIds      String[] @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz
+
+  @@unique([organizationId, idempotencyKey])
 }
 
 // ─── Customers ──────────────────────────────────────────
@@ -558,6 +575,7 @@ model Sale {
   @@index([organizationId, number])
   @@index([organizationId, customerId])
   @@index([sessionId])
+  @@index([organizationId, createdAt(sort: Desc), id(sort: Desc)]) // owner-wide sales list and reports
 }
 
 model SaleItem {

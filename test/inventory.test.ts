@@ -127,6 +127,29 @@ describe('receiving', () => {
   });
 });
 
+describe('Idempotency-Key on receive and adjust', () => {
+  it('applies a retried request once and refuses a reused key with a different body', async () => {
+    const org = await registerOrg();
+    const v = await product(org, 'Rice');
+    const keyed = (p: string, body: object, key: string) => post(org.token, p, body).set('Idempotency-Key', key);
+    const receipt = { storeId: org.storeId, items: [{ variantId: v, quantity: '5', unitCost: '100' }] };
+    const received = await Promise.all([1, 2, 3].map(() => keyed('/inventory/receipts', receipt, 'receive-key-1')));
+    expect(received.map((r) => r.status)).toEqual([201, 201, 201]);
+    expect(new Set(received.map((r) => r.body.id)).size).toBe(1);
+
+    const change = { storeId: org.storeId, reason: 'DAMAGED', lines: [{ variantId: v, quantityChange: '-1' }] };
+    const first = (await keyed('/inventory/adjustments', change, 'adjust-key-1').expect(201)).body.movements as StockMovementDto[];
+    const retry = (await keyed('/inventory/adjustments', change, 'adjust-key-1').expect(201)).body.movements as StockMovementDto[];
+    expect(retry.map((m) => m.id)).toEqual(first.map((m) => m.id));
+    expect((await stock(org, v)).quantity).toBe('4');
+
+    const reused = await keyed('/inventory/adjustments', { ...change, reason: 'EXPIRED' }, 'adjust-key-1').expect(409);
+    expect(reused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    await keyed('/inventory/adjustments', change, 'bad').expect(400);
+    await assertLedger(org.orgId);
+  });
+});
+
 describe('adjustments', () => {
   it('moves stock both ways with a reason, and never below zero by default', async () => {
     const org = await registerOrg();

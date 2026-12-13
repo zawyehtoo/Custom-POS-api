@@ -15,7 +15,13 @@ const EXPIRES_IN = 300;
 export class UploadsService {
   private readonly s3 = config.S3_BUCKET
     ? // MinIO and most S3-compatible stores ignore the region, but the SDK needs one.
-      new S3Client({ region: config.AWS_REGION ?? 'us-east-1', endpoint: config.S3_ENDPOINT, forcePathStyle: !!config.S3_ENDPOINT })
+      new S3Client({
+        region: config.AWS_REGION ?? 'us-east-1',
+        endpoint: config.S3_ENDPOINT,
+        forcePathStyle: !!config.S3_ENDPOINT,
+        // Otherwise the SDK signs a CRC32 of the empty body into the URL and S3 rejects the real file.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+      })
     : null;
 
   async productImage(input: ProductImageUploadDto): Promise<UploadDto> {
@@ -31,7 +37,8 @@ export class UploadsService {
         ContentType: input.contentType,
         ContentLength: input.size, // signed, so S3 rejects a different size
       }),
-      { expiresIn: EXPIRES_IN },
+      // Content-Type signed too, so only the image type the URL was issued for can be stored.
+      { expiresIn: EXPIRES_IN, signableHeaders: new Set(['content-type']) },
     );
     return { uploadUrl, imageKey, imageUrl: imageUrl(imageKey)!, expiresIn: EXPIRES_IN };
   }
