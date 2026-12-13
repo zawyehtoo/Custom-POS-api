@@ -1,6 +1,7 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { id } from '@zawyehtoo/shared';
 import { RequirePermission } from '../../common/access';
+import { idempotencyKey } from '../../common/idempotency';
 import { ZodPipe } from '../../common/zod.pipe';
 import {
   adjustStockSchema,
@@ -39,8 +40,8 @@ export class InventoryController {
 
   @RequirePermission('inventory.receive')
   @Post('receipts')
-  receive(@Body(new ZodPipe(receiveStockSchema)) body: ReceiveStockDto) {
-    return this.inventory.receive(body);
+  receive(@Body(new ZodPipe(receiveStockSchema)) body: ReceiveStockDto, @Headers('idempotency-key') key?: string) {
+    return this.inventory.receive(body, key === undefined ? undefined : idempotencyKey(key));
   }
 
   @RequirePermission('inventory.view')
@@ -57,8 +58,8 @@ export class InventoryController {
 
   @RequirePermission('inventory.adjust')
   @Post('adjustments')
-  adjust(@Body(new ZodPipe(adjustStockSchema)) body: AdjustStockDto) {
-    return this.inventory.adjust(body);
+  adjust(@Body(new ZodPipe(adjustStockSchema)) body: AdjustStockDto, @Headers('idempotency-key') key?: string) {
+    return this.inventory.adjust(body, key === undefined ? undefined : idempotencyKey(key));
   }
 
   @RequirePermission('inventory.adjust')

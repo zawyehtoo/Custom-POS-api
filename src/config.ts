@@ -38,6 +38,10 @@ export const configSchema = z
         message: 'In production JWT_SECRET must be random, at least 43 characters (openssl rand -base64 48)',
       });
     }
+    // Without them the mailer logs emails, reset links included.
+    for (const key of ['AWS_REGION', 'EMAIL_FROM'] as const) {
+      if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required in production (password reset emails)` });
+    }
   });
 
 export type Config = z.infer<typeof configSchema>;

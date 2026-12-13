@@ -121,7 +121,10 @@ export function priceCart(input: PricingInput): PricedCart {
 
   const net = lines.reduce((s, l) => s + l.afterLine - l.alloc, 0n);
   const increment = BigInt(input.cashRounding ?? 0) * 100n;
-  const rounded = input.allCash && increment > 0n ? divHalfUp(net, increment) * increment : net;
+  // Nearest increment, half-up (PRD §8.3), but a positive total never rounds down to 0: a 20 Ks
+  // all-cash sale becomes 50 Ks, since a sale needs a positive payment.
+  const nearest = input.allCash && increment > 0n ? divHalfUp(net, increment) * increment : net;
+  const rounded = nearest === 0n && net > 0n ? increment : nearest;
   const lineDiscountTotal = lines.reduce((s, l) => s + l.lineDiscount, 0n);
 
   return {

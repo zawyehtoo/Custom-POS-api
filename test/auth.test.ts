@@ -131,8 +131,9 @@ describe('refresh tokens', () => {
     const next = cookieFrom(rotated);
     expect(next).not.toBe(original);
 
-    // A second tab presenting the old token straight away is tolerated.
+    // A second tab presenting the old token straight away is tolerated, once.
     await http().post('/api/v1/auth/refresh').set('Cookie', original).expect(200);
+    await http().post('/api/v1/auth/refresh').set('Cookie', original).expect(401);
 
     // Outside the grace period the same reuse is treated as theft.
     await prisma.refreshToken.updateMany({
@@ -141,6 +142,27 @@ describe('refresh tokens', () => {
     });
     await http().post('/api/v1/auth/refresh').set('Cookie', original).expect(401);
     await http().post('/api/v1/auth/refresh').set('Cookie', next).expect(401);
+  });
+
+  it('lets parallel refreshes of one token mint at most two sessions, without revoking the winner', async () => {
+    const org = await registerOrg();
+    const cookie = cookieFrom(await login(org.email).expect(200));
+    const results = await Promise.all([1, 2, 3, 4].map(() => http().post('/api/v1/auth/refresh').set('Cookie', cookie)));
+    const ok = results.filter((r) => r.status === 200);
+    expect(ok).toHaveLength(2);
+    for (const r of ok) await http().post('/api/v1/auth/refresh').set('Cookie', cookieFrom(r)).expect(200);
+  });
+
+  it('gives a just-rotated token no grace session after the password changes', async () => {
+    const org = await registerOrg();
+    const original = cookieFrom(await login(org.email).expect(200));
+    const rotated = await http().post('/api/v1/auth/refresh').set('Cookie', original).expect(200);
+    await http()
+      .post('/api/v1/auth/change-password')
+      .set(bearer(rotated.body.accessToken))
+      .send({ currentPassword: PASSWORD, newPassword: 'changed-pass-9' })
+      .expect(204);
+    await http().post('/api/v1/auth/refresh').set('Cookie', original).expect(401);
   });
 
   it('logout revokes the refresh token', async () => {
@@ -194,5 +216,38 @@ describe('password reset', () => {
       .send({ email: `nobody-${uniq()}@example.test` })
       .expect(204);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('uses a link once under parallel use, and voids open links on any password change', async () => {
+    const org = await registerOrg();
+    const send = jest.spyOn(app.get(MailerService), 'send').mockResolvedValue();
+    const requestLink = async () => {
+      send.mockClear();
+      await http().post('/api/v1/auth/password-reset/request').send({ email: org.email }).expect(204);
+      return decodeURIComponent(/token=([^\s]+)/.exec(send.mock.calls[0][2])![1]);
+    };
+    const confirm = (token: string, newPassword: string) =>
+      http().post('/api/v1/auth/password-reset/confirm').send({ token, newPassword });
+
+    const [a, b] = [await requestLink(), await requestLink()];
+    const statuses = (await Promise.all([confirm(a, 'parallel-one-1'), confirm(a, 'parallel-two-2')])).map((r) => r.status);
+    expect(statuses.sort()).toEqual([204, 400]);
+    await confirm(b, 'other-link-pass').expect(400); // voided by the reset
+
+    const c = await requestLink();
+    const current = (await login(org.email, 'parallel-one-1')).status === 200 ? 'parallel-one-1' : 'parallel-two-2';
+    const owner = await login(org.email, current).expect(200);
+    await http()
+      .post('/api/v1/auth/change-password')
+      .set(bearer(owner.body.accessToken))
+      .send({ currentPassword: current, newPassword: 'changed-pass-3' })
+      .expect(204);
+    await confirm(c, 'too-late-pass').expect(400);
+  });
+
+  it('answers the same when the email cannot be sent', async () => {
+    const org = await registerOrg();
+    jest.spyOn(app.get(MailerService), 'send').mockRejectedValueOnce(new Error('SES down'));
+    await http().post('/api/v1/auth/password-reset/request').send({ email: org.email }).expect(204);
   });
 });

@@ -1,4 +1,4 @@
-import { PERMISSION_GRID, PERMISSIONS, isZawgyi, normalizeMyanmarPhone, phone, zawgyiProbability } from '@zawyehtoo/shared';
+import { PERMISSION_GRID, PERMISSIONS, createStoreSchema, isZawgyi, normalizeMyanmarPhone, phone, zawgyiProbability } from '@zawyehtoo/shared';
 
 describe('Zawgyi detection', () => {
   it.each([
@@ -37,5 +37,17 @@ describe('permission grid', () => {
   it('shows every permission exactly once', () => {
     const keys = PERMISSION_GRID.flatMap((row) => [...Object.values(row.cells), ...row.other.map((o) => o.key)]);
     expect([...keys].sort()).toEqual([...PERMISSIONS].sort());
+  });
+});
+
+describe('store time zone', () => {
+  it.each([
+    ['Asia/Yangon', true],
+    ['Asia/Bangkok', true],
+    ['UTC', true],
+    ['Mars/Base', false],
+    ['+06:30', false],
+  ])('%s → %s', (timezone, ok) => {
+    expect(createStoreSchema.safeParse({ code: 'A1', name: 'A', timezone }).success).toBe(ok);
   });
 });

@@ -4,6 +4,7 @@ import type { Paginated, PermissionKey } from '@zawyehtoo/shared';
 import { AuditService } from '../../common/audit.service';
 import { assertCan, auth, holdsAnywhere, storeFilter } from '../../common/context';
 import { AppError, notFound } from '../../common/errors';
+import { isUniqueViolation, requestHash } from '../../common/idempotency';
 import { pageArgs, paginated } from '../../common/pagination';
 import type { Db } from '../../common/prisma';
 import {
@@ -60,11 +61,11 @@ export class InventoryService {
     return { movements: await this.movementsById(ids) };
   }
 
-  async receive(input: ReceiveStockDto): Promise<ReceiptDto> {
+  async receive(input: ReceiveStockDto, key?: string): Promise<ReceiptDto> {
     const storeId = await this.writableStore(input.storeId, 'inventory.receive');
     const variants = await this.trackedVariants(input.items.map((l) => l.variantId), 'items');
     const { orgId, userId } = auth();
-    const receiptId = await this.inventory.transaction(async (tx) => {
+    const [receiptId] = await this.once(key, 'receive', input, async (tx) => {
       const receipt = await this.inventory.createReceipt(
         tx,
         {
@@ -104,15 +105,15 @@ export class InventoryService {
         storeId,
         after: { supplierName: input.supplierName, reference: input.reference, items: input.items },
       });
-      return receipt.id;
+      return [receipt.id];
     });
     return this.receipt(receiptId);
   }
 
-  async adjust(input: AdjustStockDto): Promise<{ movements: StockMovementDto[] }> {
+  async adjust(input: AdjustStockDto, key?: string): Promise<{ movements: StockMovementDto[] }> {
     const storeId = await this.writableStore(input.storeId, 'inventory.adjust');
     const variants = await this.trackedVariants(input.lines.map((l) => l.variantId), 'lines');
-    const ids = await this.inventory.transaction(async (tx) => {
+    const ids = await this.once(key, 'adjust', input, async (tx) => {
       const ids = await this.ledger.move(
         tx,
         await this.stockContext(tx, storeId),
@@ -140,6 +141,34 @@ export class InventoryService {
       return ids;
     });
     return { movements: await this.movementsById(ids) };
+  }
+
+  /**
+   * Runs the write once per optional Idempotency-Key (BR-019, as checkout): a retry gets the first
+   * result's ids back, a different request with the same key is refused.
+   */
+  private async once(key: string | undefined, kind: string, input: unknown, write: (tx: Db) => Promise<string[]>): Promise<string[]> {
+    if (!key) return this.inventory.transaction(write);
+    const hash = requestHash({ kind, input });
+    const replay = async () => {
+      const prior = await this.inventory.findRequest(key);
+      if (prior && prior.requestHash !== hash) {
+        throw new AppError('IDEMPOTENCY_KEY_REUSED', 'This request key was already used for a different request');
+      }
+      return prior?.resultIds;
+    };
+    const earlier = await replay();
+    if (earlier) return earlier;
+    try {
+      return await this.inventory.transaction(async (tx) => {
+        const ids = await write(tx);
+        await this.inventory.createRequest(tx, { organizationId: auth().orgId, idempotencyKey: key, requestHash: hash, resultIds: ids });
+        return ids;
+      });
+    } catch (e) {
+      if (isUniqueViolation(e, 'idempotencyKey')) return (await replay())!;
+      throw e;
+    }
   }
 
   async setThreshold(input: ThresholdDto): Promise<{ lowStockThreshold: string | null }> {
