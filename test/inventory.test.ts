@@ -222,6 +222,24 @@ describe('inventory list and thresholds', () => {
   });
 });
 
+describe('audit entries', () => {
+  it('name the items of every stock change', async () => {
+    const org = await registerOrg();
+    const v = await product(org, 'Cola', '900');
+    const item = `Cola (${(await stock(org, v)).sku})`;
+    await opening(org, v, '3').expect(201);
+    await adjust(org.token, org.storeId, v, '-1').expect(201);
+    await post(org.token, '/inventory/receipts', { storeId: org.storeId, items: [{ variantId: v, quantity: '2', unitCost: '900' }] }).expect(201);
+    await put(org.token, '/inventory/thresholds', { storeId: org.storeId, variantId: v, lowStockThreshold: '5' }).expect(200);
+
+    const after = async (action: string) => (await get(org.token, `/audit-logs?action=${action}`).expect(200)).body.data[0].after;
+    expect((await after('inventory.opening')).lines).toEqual([{ variantId: v, quantity: '3', item }]);
+    expect((await after('inventory.adjusted')).lines).toEqual([{ variantId: v, quantityChange: '-1', item }]);
+    expect((await after('inventory.received')).items).toEqual([{ variantId: v, quantity: '2', unitCost: '900', item }]);
+    expect(await after('inventory.threshold_set')).toEqual({ name: item, lowStockThreshold: '5' });
+  });
+});
+
 describe('M3 exit criteria', () => {
   it('keeps quantity = Σ movements after a random sequence of operations', async () => {
     const org = await registerOrg();

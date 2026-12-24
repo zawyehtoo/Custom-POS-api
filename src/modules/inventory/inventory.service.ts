@@ -27,6 +27,10 @@ import { StockLedger, type StockContext } from './stock-ledger';
 
 const showCost = () => holdsAnywhere('product.view_cost');
 
+/** Audit entries keep the item's name as it was, so they stay readable after a rename. */
+const withItemNames = <T extends { variantId: string }>(lines: T[], variants: Map<string, { label: string }>) =>
+  lines.map((l) => ({ ...l, item: variants.get(l.variantId)!.label }));
+
 @Injectable()
 export class InventoryService {
   constructor(
@@ -54,7 +58,7 @@ export class InventoryService {
         resourceType: 'Store',
         resourceId: storeId,
         storeId,
-        after: { lines: input.lines },
+        after: { lines: withItemNames(input.lines, variants) },
       });
       return ids;
     });
@@ -103,7 +107,7 @@ export class InventoryService {
         resourceType: 'InventoryReceipt',
         resourceId: receipt.id,
         storeId,
-        after: { supplierName: input.supplierName, reference: input.reference, items: input.items },
+        after: { supplierName: input.supplierName, reference: input.reference, items: withItemNames(input.items, variants) },
       });
       return [receipt.id];
     });
@@ -136,7 +140,7 @@ export class InventoryService {
         resourceType: 'Store',
         resourceId: storeId,
         storeId,
-        after: { reason: input.reason, note: input.note, lines: input.lines },
+        after: { reason: input.reason, note: input.note, lines: withItemNames(input.lines, variants) },
       });
       return ids;
     });
@@ -173,7 +177,7 @@ export class InventoryService {
 
   async setThreshold(input: ThresholdDto): Promise<{ lowStockThreshold: string | null }> {
     const storeId = await this.writableStore(input.storeId, 'inventory.adjust');
-    await this.trackedVariants([input.variantId], 'variantId');
+    const name = (await this.trackedVariants([input.variantId], 'variantId')).get(input.variantId)!.label;
     const { orgId } = auth();
     return this.inventory.transaction(async (tx) => {
       const before = await this.inventory.findInventory(tx, storeId, input.variantId);
@@ -183,8 +187,8 @@ export class InventoryService {
         resourceType: 'ProductVariant',
         resourceId: input.variantId,
         storeId,
-        before: { lowStockThreshold: before?.lowStockThreshold?.toString() ?? null },
-        after: { lowStockThreshold: input.lowStockThreshold },
+        before: { name, lowStockThreshold: before?.lowStockThreshold?.toString() ?? null },
+        after: { name, lowStockThreshold: input.lowStockThreshold },
       });
       return { lowStockThreshold: row.lowStockThreshold?.toString() ?? null };
     });

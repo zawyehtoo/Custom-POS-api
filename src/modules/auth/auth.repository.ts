@@ -126,11 +126,13 @@ export class AuthRepository {
     return count === 1;
   }
 
-  async revokeRefreshToken(tokenHash: string): Promise<void> {
-    await this.db.refreshToken.updateMany({
+  /** The token it revoked, or undefined if there was no live one. */
+  async revokeRefreshToken(tx: Tx, tokenHash: string): Promise<RefreshToken | undefined> {
+    const [revoked] = await tx.refreshToken.updateManyAndReturn({
       where: { tokenHash, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    return revoked;
   }
 
   /** Also spends every rotated token's grace session, so none can mint a new one afterwards. */
