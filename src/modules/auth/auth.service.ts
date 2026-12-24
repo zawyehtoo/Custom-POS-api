@@ -209,7 +209,17 @@ export class AuthService {
 
   async logout(refreshToken: string | undefined): Promise<void> {
     if (!refreshToken) return;
-    await this.repo.revokeRefreshToken(sha256(refreshToken));
+    await this.repo.transaction(async (tx) => {
+      const session = await this.repo.revokeRefreshToken(tx, sha256(refreshToken));
+      if (!session) return; // already signed out
+      await this.audit.record(tx, {
+        organizationId: session.organizationId,
+        actorId: session.userId,
+        action: 'auth.logout',
+        resourceType: 'User',
+        resourceId: session.userId,
+      });
+    });
   }
 
   async revokeAll(userId: string, exceptToken?: string): Promise<void> {

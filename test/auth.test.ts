@@ -171,6 +171,17 @@ describe('refresh tokens', () => {
     await http().post('/api/v1/auth/logout').set('Cookie', cookie).expect(204);
     await http().post('/api/v1/auth/refresh').set('Cookie', cookie).expect(401);
   });
+
+  it('audits a logout once, and not without a live session', async () => {
+    const org = await registerOrg();
+    const cookie = cookieFrom(await login(org.email).expect(200));
+    await http().post('/api/v1/auth/logout').expect(204);
+    await http().post('/api/v1/auth/logout').set('Cookie', cookie).expect(204);
+    await http().post('/api/v1/auth/logout').set('Cookie', cookie).expect(204);
+    const audit = await http().get('/api/v1/audit-logs').query({ action: 'auth.logout' }).set(bearer(org.token)).expect(200);
+    expect(audit.body.data).toHaveLength(1);
+    expect(audit.body.data[0]).toMatchObject({ actor: { id: org.ownerId }, resourceId: org.ownerId });
+  });
 });
 
 describe('deactivation (PRD §5.1)', () => {
